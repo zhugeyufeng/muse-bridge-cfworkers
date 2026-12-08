@@ -26,11 +26,15 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
+# Cloudflare's bot protection often rejects the default "Python-urllib/x.y" agent (403 / error 1010).
+USER_AGENT = "muse-bridge/1.1"
+
 def api(path, body=None):
     url, key = config()
     raw = None if body is None else json.dumps(body, ensure_ascii=False).encode()
     req = urllib.request.Request(url + path, data=raw, headers={
-        "Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        "Authorization": "Bearer " + key, "Content-Type": "application/json",
+        "User-Agent": USER_AGENT, "Accept": "application/json"})
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=20) as res:
         return json.load(res)
 
