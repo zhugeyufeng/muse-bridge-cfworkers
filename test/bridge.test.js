@@ -428,3 +428,15 @@ test("streamed requests report waiting progress as reasoning, and the panel can 
   assert.equal(chunks.filter(c=>c.choices[0]?.delta.reasoning_content).length,0);
   assert.equal((await admin("overview",ak)).body.stream_progress,false);
 });
+test("admin page and MCP report the same version as package.json, with a GitHub link",async()=>{
+  const {VERSION,REPO_URL}=await import("../src/version.js");
+  const {readFileSync}=await import("node:fs");
+  assert.equal(JSON.parse(readFileSync(new URL("../package.json",import.meta.url))).version,VERSION);
+  const {call}=setup();
+  const html=await (await call("/admin")).text();
+  assert.ok(html.includes("v"+VERSION+" · GitHub"));
+  assert.ok(html.includes('href="'+REPO_URL+'"'));
+  assert.ok(!html.includes("__VERSION__")&&!html.includes("__REPO_URL__"));
+  const {MCP_SERVER}=await import("../src/mcp.js");
+  assert.equal(MCP_SERVER.version,VERSION);
+});

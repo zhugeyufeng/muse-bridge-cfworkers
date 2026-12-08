@@ -3,7 +3,9 @@
 // API requests by calling the tools below in a loop, with no Python or hook on the Muse side.
 
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-export const MCP_SERVER = {name: "muse-bridge", version: "1.2.0"};
+import {VERSION} from "./version.js";
+
+export const MCP_SERVER = {name: "muse-bridge", version: VERSION};
 
 // Repeated in tool descriptions and in every wait_for_requests result: some MCP hosts never show the
 // initialize instructions to the model, but tool descriptions and results always reach it.

@@ -1,5 +1,6 @@
 // Admin panel served at GET /admin. Static shell only: all data is fetched with the admin key.
 // Kept free of backticks and template placeholders so it can live in one template literal.
+import {VERSION, REPO_URL} from "./version.js";
 const PAGE = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -15,6 +16,7 @@ const PAGE = `<!DOCTYPE html>
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.ver{color:var(--muted);font-size:13px;text-decoration:none}.ver:hover{text-decoration:underline}
 header{display:flex;align-items:center;gap:12px;padding:14px 24px;border-bottom:1px solid var(--line);background:var(--card)}
 header h1{font-size:16px;margin:0;font-weight:600}
 header .spacer{flex:1}
@@ -72,7 +74,7 @@ p{margin:6px 0}
 </style>
 </head>
 <body>
-<header><h1>Muse Bridge 管理</h1><span id="muse-state" class="pill" hidden></span><span class="spacer"></span><span id="auto-bar" class="auto-bar" hidden><span class="muted" id="updated"></span><label class="auto"><input type="checkbox" id="auto"> 自动刷新</label></span><button id="logout" hidden>退出</button></header>
+<header><h1>Muse Bridge 管理</h1><a class="ver" href="__REPO_URL__" target="_blank" rel="noopener noreferrer" title="在 GitHub 查看源码和更新">v__VERSION__ · GitHub</a><span id="muse-state" class="pill" hidden></span><span class="spacer"></span><span id="auto-bar" class="auto-bar" hidden><span class="muted" id="updated"></span><label class="auto"><input type="checkbox" id="auto"> 自动刷新</label></span><button id="logout" hidden>退出</button></header>
 
 <div id="view-setup" class="narrow" hidden><div class="card">
   <h2 style="margin-top:0">管理密钥已生成</h2>
@@ -597,4 +599,4 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
 </body>
 </html>
 `;
-export const ADMIN_PAGE = PAGE;
+export const ADMIN_PAGE = PAGE.replace("__VERSION__", VERSION).replace("__REPO_URL__", REPO_URL);
