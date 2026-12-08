@@ -238,3 +238,31 @@ test("ADMIN_PREVIEW=false keeps message text out of the panel",async()=>{
   await pending;
   assert.equal((await admin("history",ak)).body.history[0].preview,null);
 });
+test("works without any secrets: set up in /admin, then create keys",async()=>{
+  const {call,admin,next,complete}=setup({API_KEY:undefined,MUSE_KEY:undefined});
+  const health=await (await call("/health")).json();
+  assert.equal(health.ok,true);
+  const models=await call("/v1/models","anything");
+  assert.equal(models.status,503);
+  assert.match((await models.json()).error.message,/create one at \/admin/);
+  assert.equal((await call("/worker/status","anything")).status,503);
+  const ak=await adminKey(admin);
+  let view=(await admin("overview",ak)).body;
+  assert.deepEqual(view.ready,{client:false,worker:false});
+  const keys=(await admin("keys",ak)).body;
+  assert.deepEqual(keys.keys,[]);
+  assert.equal((await admin("keys/update",ak,{id:"env:client",revoked:true})).status,404);
+  const ck=(await admin("keys",ak,{role:"client",name:"app"})).body.key;
+  const wk=(await admin("keys",ak,{role:"worker",name:"muse"})).body.key;
+  assert.deepEqual((await admin("overview",ak)).body.ready,{client:true,worker:true});
+  assert.equal((await call("/v1/models","wrong")).status,401);
+  const pending=call("/v1/chat/completions",ck,{model:"muse",messages:[{role:"user",content:"Hi"}]});
+  let job;
+  for(let i=0;i<100&&!job;i++){[job]=(await (await call("/worker/claim",wk,{limit:1})).json()).jobs; if(!job) await new Promise(r=>setTimeout(r,5));}
+  assert.equal((await call("/worker/complete",wk,{id:job.id,token:job.token,answer:{content:"ok"}})).status,200);
+  assert.equal((await pending).status,200);
+});
+test("secrets that are set must differ",async()=>{
+  assert.equal((await setup({MUSE_KEY:"client"}).call("/v1/models","client")).status,503);
+  assert.equal((await setup({API_KEY:undefined,MUSE_KEY:"same",ADMIN_KEY:"same"}).call("/admin/api/setup")).status,503);
+});

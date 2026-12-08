@@ -91,6 +91,7 @@ p{margin:6px 0}
   </nav>
 
   <section data-panel="queue">
+    <div class="notice" id="missing-keys" hidden></div>
     <div class="stats">
       <div class="stat"><b id="st-pending">–</b><span>等待中</span></div>
       <div class="stat"><b id="st-claimed">–</b><span>Muse 处理中</span></div>
@@ -237,6 +238,11 @@ p{margin:6px 0}
       var online = d.worker_seen && serverNow() - d.worker_seen < 90000;
       var ms = $("muse-state"); ms.hidden = false;
       ms.className = "pill " + (online ? "ok" : "bad"); ms.textContent = online ? "Muse 在线" : "Muse 未连接";
+      var miss = [];
+      if (!d.ready.client) miss.push("客户端密钥（调用方现在会收到 503）");
+      if (!d.ready.worker) miss.push("Worker 密钥（Muse 现在无法领取任务）");
+      $("missing-keys").hidden = !miss.length;
+      $("missing-keys").textContent = miss.length ? "还没有可用的" + miss.join("、") + "。请到“密钥”页创建。" : "";
       $("queue-note").textContent = "单个请求最长等待 " + Math.round(d.wait_ms / 1000) + " 秒" + (d.preview ? "" : "；内容预览已关闭（ADMIN_PREVIEW=false）");
       $("queue-updated").textContent = "更新于 " + clock(serverNow());
       var tb = $("jobs"); tb.textContent = "";

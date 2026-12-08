@@ -43,9 +43,11 @@ const sha256 = async s => new Uint8Array(await crypto.subtle.digest("SHA-256", n
 const day = t => new Date(t).toISOString().slice(0,10);
 const models = ["muse", "ms/muse"];
 const route = path => Object.hasOwn(ROUTES,path) ? ROUTES[path] : null;
-const secretsOk = env => !!(env.API_KEY && env.MUSE_KEY && env.API_KEY !== env.MUSE_KEY);
-// ADMIN_KEY is optional: without it the bridge generates one on the first /admin visit.
-const adminEnvOk = env => !env.ADMIN_KEY || (env.ADMIN_KEY !== env.API_KEY && env.ADMIN_KEY !== env.MUSE_KEY);
+// All three secrets are optional (keys can be created in /admin), but any that are set must differ.
+const secretsOk = env => {
+  const set = [env.API_KEY, env.MUSE_KEY, env.ADMIN_KEY].filter(Boolean);
+  return new Set(set).size === set.length;
+};
 const newKey = role => KEY_PREFIX[role] + hex(crypto.getRandomValues(new Uint8Array(32)));
 function same(a, b) {
   if (a.length !== b.length) return false;
@@ -142,13 +144,12 @@ export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname.replace(/\/$/,"") || "/";
     if (req.method === "OPTIONS") return new Response(null,{status:204,headers:CORS});
-    if (path === "/health" && req.method === "GET") return json({ok:true,service:"muse-bridge",configured:secretsOk(env)});
+    if (path === "/health" && req.method === "GET") return json({ok:true,service:"muse-bridge"});
     if (path === "/admin" && req.method === "GET") return new Response(ADMIN_PAGE,{headers:PAGE_HEADERS});
     const r = route(path);
     if (!r) return error("not found",404);
-    if (!secretsOk(env)) return error("bridge secrets not configured",503,"server_error");
+    if (!secretsOk(env)) return error("API_KEY, MUSE_KEY and ADMIN_KEY must all differ",503,"server_error");
     const [role,...methods] = r;
-    if ((role === "admin" || role === "setup") && !adminEnvOk(env)) return error("ADMIN_KEY must differ from API_KEY and MUSE_KEY",503,"server_error");
     if (!methods.includes(req.method)) return error("method not allowed",405);
     // Keys are checked in the Durable Object, which also holds keys created or generated through the admin panel.
     return env.QUEUE.get(env.QUEUE.idFromName("default")).fetch(req);
@@ -218,7 +219,10 @@ export class MuseQueue {
       return this.admin(req,path);
     }
     const caller = await this.auth(req,role);
-    if (!caller) return error("invalid API key",401,"authentication_error");
+    if (!caller) {
+      if (!this.hasKey(role)) return error("no "+(role === "client" ? "client" : "worker")+" key configured; create one at /admin",503,"server_error");
+      return error("invalid API key",401,"authentication_error");
+    }
     if (path === "/v1/models") return json({object:"list",data:models.map(id=>({id,object:"model",created:0,owned_by:"muse"}))});
     if (role === "worker") this.touch("worker_seen",30000);
     if (path === "/worker/status") {
@@ -346,7 +350,7 @@ export class MuseQueue {
         daily:[...this.sql.exec("SELECT day, "+totals+" FROM usage WHERE day>=? GROUP BY day ORDER BY day",since)]
       });
     }
-    if (path === "/admin/api/keys" && req.method === "GET") return json({keys:this.keys(),admin_key_source:this.env.ADMIN_KEY ? "env" : "generated"});
+    if (path === "/admin/api/keys" && req.method === "GET") return json({keys:this.keys(),admin_key_source:this.env.ADMIN_KEY ? "env" : "generated",ready:{client:this.hasKey("client"),worker:this.hasKey("worker")}});
     if (path === "/admin/api/admin-key/rotate") {
       if (this.env.ADMIN_KEY) return error("ADMIN_KEY is set as a secret; rotate it with wrangler secret put ADMIN_KEY",400);
       const key = newKey("admin"), hash = hex(await sha256("Bearer " + key)), t = now();
@@ -376,6 +380,7 @@ export class MuseQueue {
       const {id, revoked} = data ?? {};
       if (typeof id !== "string" || typeof revoked !== "boolean") return error("id and revoked required",400);
       const envRole = {"env:client":"client","env:worker":"worker"}[id];
+      if (envRole && !this.env[ENV_KEY_NAMES[envRole]]) return error("key not found",404);
       if (envRole) { this.setMeta("env_disabled:"+envRole,revoked ? now() : null); return json({ok:true}); }
       const row = this.sql.exec("SELECT role,revoked FROM keys WHERE id=?",id).toArray()[0];
       if (!row || row.role === "admin") return error("key not found",404);
@@ -384,6 +389,11 @@ export class MuseQueue {
       return json({ok:true});
     }
     return error("not found",404);
+  }
+  // Whether any usable key exists for a role (an enabled env secret or an active panel key).
+  hasKey(role) {
+    if (this.env[ENV_KEY_NAMES[role]] && !this.getMeta("env_disabled:"+role)) return true;
+    return this.sql.exec("SELECT COUNT(*) AS n FROM keys WHERE role=? AND revoked IS NULL",role).one().n > 0;
   }
   hasAdminKey() {
     return !!this.env.ADMIN_KEY || this.sql.exec("SELECT COUNT(*) AS n FROM keys WHERE role='admin' AND revoked IS NULL").one().n > 0;
@@ -404,11 +414,12 @@ export class MuseQueue {
         caller:r.caller_name,model:q.model,stream:!!q.stream,messages:q.messages.length,tools:q.tools?.length || 0,preview:this.preview ? preview(q) : null};
     });
     return {now:now(),limit:LIMIT,wait_ms:this.waitMs,preview:this.preview,
-      worker_seen:this.getMeta("worker_seen"),last_claim:this.getMeta("last_claim"),last_complete:this.getMeta("last_complete"),jobs};
+      worker_seen:this.getMeta("worker_seen"),last_claim:this.getMeta("last_claim"),last_complete:this.getMeta("last_complete"),
+      ready:{client:this.hasKey("client"),worker:this.hasKey("worker")},jobs};
   }
   keys() {
     const used = id => this.getMeta("used:"+id);
-    const env = ["client","worker"].map(role => ({id:"env:"+role,role,name:ENV_KEY_NAMES[role],source:"env",created:null,
+    const env = ["client","worker"].filter(role => this.env[ENV_KEY_NAMES[role]]).map(role => ({id:"env:"+role,role,name:ENV_KEY_NAMES[role],source:"env",created:null,
       revoked:this.getMeta("env_disabled:"+role),last_used:used("env:"+role)}));
     const db = [...this.sql.exec("SELECT id,role,name,created,revoked FROM keys WHERE role!='admin' ORDER BY created DESC")].map(r => ({...r,source:"admin",last_used:used(r.id)}));
     return [...env,...db];

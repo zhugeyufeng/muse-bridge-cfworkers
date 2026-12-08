@@ -12,20 +12,21 @@ Workers 提供 OpenAI Chat Completions API，SQLite Durable Object 存储队列�
 npm install
 npx wrangler login
 npm run deploy
-npx wrangler secret put API_KEY
-npx wrangler secret put MUSE_KEY
 ```
 
-输入两个不同的强随机密钥，例如各运行一次 `openssl rand -hex 32` 生成。
-API_KEY 给 OpenAI 客户端，MUSE_KEY 只给 Muse。
+部署后**立即**打开 `https://muse-bridge.YOUR-SUBDOMAIN.workers.dev/admin`：
+首次访问会自动生成 ADMIN_KEY 并只显示一次，请保存到密码管理器（见第 6 节）。
+然后在“密钥”页创建一把**客户端密钥**（给 OpenAI 客户端，下文的 API_KEY）和一把
+**Worker 密钥**（只给 Muse，下文的 MUSE_KEY）。不需要设置任何 secret。
+
+也可以改用 secret 设置这两把密钥（可选，与面板创建的密钥同时有效）：
+`npx wrangler secret put API_KEY` 与 `npx wrangler secret put MUSE_KEY`，
+输入两个不同的强随机值（例如各运行一次 `openssl rand -hex 32`）。
 部署自动创建 SQLite Durable Object，不需要额外数据库 ID。
 可使用 Cloudflare 支持 SQLite Durable Objects 的免费计划，实际配额以官方控制台为准。
 也可将此目录作为 Git 仓库根目录导入 Workers Builds，构建部署命令设为
-`npx wrangler deploy`，再在 Workers Settings 的 Variables and Secrets 添加两个 Secret。
+`npx wrangler deploy`；如需 secret，在 Workers Settings 的 Variables and Secrets 中添加（类型选 Secret）。
 不要直接把 index.js 贴到普通无 Durable Object 绑定的 Worker：必须使用配置部署。
-
-部署完成后**立即**打开 `https://muse-bridge.YOUR-SUBDOMAIN.workers.dev/admin`：
-首次访问会自动生成 ADMIN_KEY 并只显示一次，请保存到密码管理器（见第 6 节）。
 
 ## 2. 配置 Muse
 
@@ -79,7 +80,7 @@ Streaming 将 stream 改为 true，curl 添加 -N。服务立即发 SSE 注释�
 
 ## 4. 协议与限制
 
-- GET /health（公开，仅代表 bridge 可访问及密钥是否设置，不证明 Muse 在线）
+- GET /health（公开，仅代表 bridge 可访问，不证明 Muse 在线；密钥状态请看 /admin）
 - GET /v1/models、POST /v1/chat/completions（API_KEY）
 - GET /worker/status、POST /worker/claim、POST /worker/complete（MUSE_KEY）
 - GET /admin 管理页面；/admin/api/*（ADMIN_KEY）
@@ -106,12 +107,12 @@ npm test
 npm run dev
 ```
 
-本地 Wrangler 密钥放在未提交的 .dev.vars 文件：
+本地打开 http://localhost:8787/admin 生成本地 ADMIN_KEY，再在面板中创建测试密钥。
+也可以把固定的测试密钥放在未提交的 .dev.vars 文件（可选）：
 ```ini
 API_KEY=local-client-test-key
 MUSE_KEY=local-worker-test-key
 ```
-本地打开 http://localhost:8787/admin 即可生成本地 ADMIN_KEY。
 本地测试可使用另一个终端模拟 Muse claim 与 complete（不消耗 Muse 推理），
 例如设置 `MUSE_BRIDGE_URL=http://localhost:8787` 与 `MUSE_KEY` 后运行 bridge.py。
 真实 Muse Hook 唤醒及云端部署需要有你的账号权限才能验证。
