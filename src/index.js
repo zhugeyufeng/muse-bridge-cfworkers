@@ -4,7 +4,8 @@ import {handleMcp} from "./mcp.js";
 // How long a request waits for Muse's answer. Muse agents often need several minutes,
 // so the default is 10 minutes; the admin panel can set 60 s - 30 min.
 const WAIT = 600_000, MIN_WAIT = 60_000, MAX_WAIT = 1_800_000, LIMIT = 20, MAX_BODY = 768 * 1024;
-const MAX_CLAIM_WAIT = 25; // seconds; stays well under proxy idle timeouts
+const MAX_CLAIM_WAIT = 25;
+const PROGRESS_EVERY = 30_000; // how often a streamed request repeats "still waiting" // seconds; stays well under proxy idle timeouts
 const HISTORY_KEEP = 1000, USAGE_DAYS = 90, MAX_KEYS = 50;
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -262,6 +263,8 @@ export class MuseQueue {
   }
   // The admin setting (meta wait_ms) wins over the WAIT_MS variable and the built-in default.
   waitMs() { return this.getMeta("wait_ms") ?? this.defaultWaitMs; }
+  // Streamed waiting progress is on unless turned off in the panel.
+  streamProgress() { return this.getMeta("stream_progress") !== 0; }
   pendingCount() { return this.sql.exec("SELECT COUNT(*) AS n FROM jobs WHERE token IS NULL").one().n; }
   // Claim up to `limit` (1-8) pending jobs. With waitSeconds (max 25) this long-polls until a job
   // arrives, so a Muse agent can stay in a claim loop without a hook. Returns null if the caller left.
@@ -286,6 +289,7 @@ export class MuseQueue {
       const token = uuid();
       this.sql.exec("UPDATE jobs SET token=?, claimed_at=? WHERE id=?",token,t,row.id);
       this.claimedAt.set(row.id,t);
+      this.waiters.get(row.id)?.(); // lets a streaming caller report the claim right away
       return {id:row.id,received_at:row.created/1000,deadline:row.deadline/1000,token,request:JSON.parse(row.request)};
     });
     if (jobs.length) this.touch("last_claim");
@@ -346,10 +350,30 @@ export class MuseQueue {
           try { controller.enqueue(encoder.encode(s)); } catch { canceled = true; this.remove(id,"aborted"); }
         };
         send(": connected\n\n");
+        // Waiting progress goes out as reasoning_content: clients like opencode show it as thinking,
+        // so it never becomes part of the answer or of the next request's history.
+        const progress = this.streamProgress();
+        const note = text => send("data: "+JSON.stringify({id:cid,object:"chat.completion.chunk",created:Math.floor(created/1000),model:data.model,
+          choices:[{index:0,delta:{role:"assistant",reasoning_content:text},finish_reason:null}]})+"\n\n");
+        const limit = Math.round((deadline-created)/1000);
+        let claimed = false, lastNote = now();
+        const tick = () => {
+          send(": ping\n\n");
+          if (!progress) return;
+          const row = this.sql.exec("SELECT token FROM jobs WHERE id=?",id).toArray()[0];
+          if (!row) return;
+          const t = now(), waited = Math.round((t-created)/1000);
+          if (!claimed && row.token !== null) { claimed = true; lastNote = t; note("Muse 已领取请求，正在作答…\n"); }
+          else if (t-lastNote >= PROGRESS_EVERY) {
+            lastNote = t;
+            note("仍在等待 Muse "+(claimed?"回答":"领取")+"（已等待 "+waited+" 秒，最长 "+limit+" 秒）…\n");
+          }
+        };
+        if (progress) note("已加入队列，等待 Muse 领取…\n");
         const task = (async () => {
           let status = "error", answer = null;
           try {
-            answer = await this.wait(id,deadline,()=>send(": ping\n\n"));
+            answer = await this.wait(id,deadline,tick);
             if (canceled) { status = this.ended.get(id) ?? "aborted"; return; }
             if (!answer) {
               status = this.ended.get(id) ?? "timeout";
@@ -439,11 +463,14 @@ export class MuseQueue {
       return json({id,role,name,created,key},201);
     }
     if (path === "/admin/api/settings") {
-      const sec = data?.wait_seconds;
-      if (!Number.isFinite(sec) || sec*1000 < MIN_WAIT || sec*1000 > MAX_WAIT) return error("wait_seconds must be between "+MIN_WAIT/1000+" and "+MAX_WAIT/1000,400);
-      // Applies to new requests; ones already queued keep their deadline.
-      this.setMeta("wait_ms",Math.round(sec)*1000);
-      return json({ok:true,wait_ms:this.waitMs()});
+      const sec = data?.wait_seconds, progress = data?.stream_progress;
+      if (sec === undefined && progress === undefined) return error("wait_seconds or stream_progress required",400);
+      if (sec !== undefined && (!Number.isFinite(sec) || sec*1000 < MIN_WAIT || sec*1000 > MAX_WAIT)) return error("wait_seconds must be between "+MIN_WAIT/1000+" and "+MAX_WAIT/1000,400);
+      if (progress !== undefined && typeof progress !== "boolean") return error("stream_progress must be a boolean",400);
+      // A new wait applies to new requests; ones already queued keep their deadline.
+      if (sec !== undefined) this.setMeta("wait_ms",Math.round(sec)*1000);
+      if (progress !== undefined) this.setMeta("stream_progress",progress ? 1 : 0);
+      return json({ok:true,wait_ms:this.waitMs(),stream_progress:this.streamProgress()});
     }
     if (path === "/admin/api/keys/update") {
       const {id, revoked} = data ?? {};
@@ -482,7 +509,7 @@ export class MuseQueue {
       return {id:r.id,status:r.answered?"answered":r.claimed?"claimed":"pending",created:r.created,deadline:r.deadline,claimed_at:r.claimed_at,
         caller:r.caller_name,model:q.model,stream:!!q.stream,messages:q.messages.length,tools:q.tools?.length || 0,preview:this.preview ? preview(q) : null};
     });
-    return {now:now(),limit:LIMIT,wait_ms:this.waitMs(),wait_range:[MIN_WAIT,MAX_WAIT],preview:this.preview,
+    return {now:now(),limit:LIMIT,wait_ms:this.waitMs(),stream_progress:this.streamProgress(),wait_range:[MIN_WAIT,MAX_WAIT],preview:this.preview,
       worker_seen:this.getMeta("worker_seen"),last_claim:this.getMeta("last_claim"),last_complete:this.getMeta("last_complete"),
       ready:{client:this.hasKey("client"),worker:this.hasKey("worker")},jobs};
   }

@@ -407,3 +407,24 @@ test("admin can change how long requests wait for Muse",async()=>{
   assert.ok(job.seconds_left>=895);
   (await pending).body.cancel();
 });
+test("streamed requests report waiting progress as reasoning, and the panel can turn it off",async()=>{
+  const {chat,next,complete,admin}=setup();
+  const ak=await adminKey(admin);
+  const parse=async res=>(await res.text()).split("\n").filter(l=>l.startsWith("data: {")).map(l=>JSON.parse(l.slice(6)));
+  assert.equal((await admin("overview",ak)).body.stream_progress,true);
+  let res=chat({stream:true}); let [job]=await next();
+  await new Promise(r=>setTimeout(r,10));
+  await complete(job,{content:"answer"});
+  let chunks=await parse(await res);
+  const thinking=chunks.map(c=>c.choices[0]?.delta.reasoning_content).filter(Boolean);
+  assert.match(thinking[0],/已加入队列/);
+  assert.ok(thinking.some(t=>/已领取/.test(t)));
+  assert.equal(chunks.map(c=>c.choices[0]?.delta.content||"").join(""),"answer");
+  assert.equal((await admin("settings",ak,{stream_progress:"no"})).status,400);
+  assert.equal((await admin("settings",ak,{stream_progress:false})).body.stream_progress,false);
+  res=chat({stream:true}); [job]=await next();
+  await complete(job,{content:"answer"});
+  chunks=await parse(await res);
+  assert.equal(chunks.filter(c=>c.choices[0]?.delta.reasoning_content).length,0);
+  assert.equal((await admin("overview",ak)).body.stream_progress,false);
+});

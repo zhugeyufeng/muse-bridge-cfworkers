@@ -114,6 +114,7 @@ p{margin:6px 0}
     <div class="toolbar">
       <label class="auto">单个请求最长等待 <input id="wait-sec" type="number" min="60" max="1800" step="30" style="width:90px"> 秒</label>
       <button id="wait-save">保存</button>
+      <label class="auto" title="以思考内容（reasoning_content）发送，不会混进回答"><input type="checkbox" id="progress"> 流式请求显示等待进度</label>
       <span class="muted" id="queue-note"></span><span class="spacer"></span><button id="queue-refresh">刷新</button></div>
     <div class="table-wrap"><table>
       <thead><tr><th>状态</th><th>任务</th><th>调用方</th><th>创建</th><th>剩余</th><th>请求</th><th>预览</th><th></th></tr></thead>
@@ -459,6 +460,7 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
   function showWait(d) {
     var sec = Math.round(d.wait_ms / 1000), input = $("wait-sec");
     if (document.activeElement !== input) input.value = sec;
+    $("progress").checked = d.stream_progress !== false;
     var t = document.querySelectorAll(".client-timeout"), tm = document.querySelectorAll(".client-timeout-ms");
     for (var i = 0; i < t.length; i++) t[i].textContent = sec + 10;
     for (var j = 0; j < tm.length; j++) tm[j].textContent = (sec + 10) * 1000;
@@ -549,6 +551,12 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
     api("/admin/api/settings", {wait_seconds: sec}).then(function () {
       toast("已保存：之后的新请求最长等待 " + sec + " 秒"); $("wait-sec").blur(); return loadQueue();
     }).catch(fail);
+  };
+  $("progress").onchange = function () {
+    var on = $("progress").checked;
+    api("/admin/api/settings", {stream_progress: on}).then(function () {
+      toast(on ? "已开启：流式请求等待时会显示进度" : "已关闭等待进度");
+    }).catch(function (e) { $("progress").checked = !on; fail(e); });
   };
   $("queue-refresh").onclick = function () { loadQueue().catch(fail); };
   $("h-refresh").onclick = function () { loadHistory(false).catch(fail); };
