@@ -131,7 +131,7 @@ p{margin:6px 0}
       <span class="spacer"></span><span class="muted">保留最近 1000 条，只存元数据和预览</span><button id="h-refresh">刷新</button>
     </div>
     <div class="table-wrap"><table>
-      <thead><tr><th>时间</th><th>调用方</th><th>模型</th><th>状态</th><th>Muse</th><th class="num">耗时</th><th class="num">输入 tok</th><th class="num">输出 tok</th><th>预览</th></tr></thead>
+      <thead><tr><th>时间</th><th>调用方</th><th>模型</th><th>状态</th><th>Muse</th><th class="num">耗时</th><th class="num">输入 tok</th><th class="num">输出 tok</th><th>预览</th><th>回答</th></tr></thead>
       <tbody id="history"></tbody>
     </table><div class="empty" id="history-empty">暂无记录</div></div>
     <p style="text-align:center"><button id="h-more" hidden>加载更多</button></p>
@@ -356,7 +356,8 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
       el("td", {cls: "num", text: secs(h.finished - h.created)}),
       el("td", {cls: "num", text: num(h.prompt_tokens)}),
       el("td", {cls: "num", text: num(h.completion_tokens)}),
-      el("td", {cls: "wrap", text: h.preview == null ? "–" : (h.preview || "（无文本）")}));
+      el("td", {cls: "wrap", text: h.preview == null ? "–" : (h.preview || "（无文本）")}),
+      el("td", {cls: "wrap", text: h.answer == null ? "–" : (h.answer || "（空回答）")}));
   }
   // Where delivery broke down: claimed or not, rejected answers, an answer that came after the caller left.
   function museCell(h) {
@@ -462,7 +463,7 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
   function showWait(d) {
     var sec = Math.round(d.wait_ms / 1000), input = $("wait-sec");
     if (document.activeElement !== input) input.value = sec;
-    $("progress").checked = d.stream_progress !== false;
+    $("progress").checked = d.stream_progress === true;
     var t = document.querySelectorAll(".client-timeout"), tm = document.querySelectorAll(".client-timeout-ms");
     for (var i = 0; i < t.length; i++) t[i].textContent = sec + 10;
     for (var j = 0; j < tm.length; j++) tm[j].textContent = (sec + 10) * 1000;

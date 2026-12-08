@@ -199,6 +199,7 @@ test("history and usage are tracked per caller",async()=>{
   assert.equal((await chat({model:"gpt"})).status,400);
   const history=(await admin("history",ak)).body.history;
   assert.deepEqual(history.map(h=>[h.caller_name,h.status]),[["API_KEY","invalid"],["laptop","ok"]]);
+  assert.deepEqual(history.map(h=>h.answer),[null,"hello there"]);
   assert.equal(history[1].preview,"from laptop");
   assert.ok(history[1].completion_tokens>0);
   const filtered=(await admin("history?caller="+created.body.id,ak)).body.history;
@@ -248,6 +249,7 @@ test("ADMIN_PREVIEW=false keeps message text out of the panel",async()=>{
   await complete(job,{content:"x"});
   await pending;
   assert.equal((await admin("history",ak)).body.history[0].preview,null);
+  assert.equal((await admin("history",ak)).body.history[0].answer,null);
 });
 test("works without any secrets: set up in /admin, then create keys",async()=>{
   const {call,admin,claim,complete}=setup({API_KEY:undefined,MUSE_KEY:undefined});
@@ -408,27 +410,28 @@ test("admin can change how long requests wait for Muse",async()=>{
   assert.ok(job.seconds_left>=895);
   (await pending).body.cancel();
 });
-test("streamed requests report waiting progress as reasoning, and the panel can turn it off",async()=>{
+test("streamed thinking progress is off by default and can be turned on in the panel",async()=>{
   const {chat,next,complete,admin}=setup();
   const ak=await adminKey(admin);
   const parse=async res=>(await res.text()).split("\n").filter(l=>l.startsWith("data: {")).map(l=>JSON.parse(l.slice(6)));
-  assert.equal((await admin("overview",ak)).body.stream_progress,true);
+  assert.equal((await admin("overview",ak)).body.stream_progress,false);
   let res=chat({stream:true}); let [job]=await next();
-  await new Promise(r=>setTimeout(r,10));
   await complete(job,{content:"answer"});
   let chunks=await parse(await res);
+  assert.equal(chunks.filter(c=>c.choices[0]?.delta.reasoning_content).length,0);
+  assert.equal(chunks.map(c=>c.choices[0]?.delta.content||"").join(""),"answer");
+  assert.equal((await admin("settings",ak,{stream_progress:"no"})).status,400);
+  assert.equal((await admin("settings",ak,{stream_progress:true})).body.stream_progress,true);
+  res=chat({stream:true}); [job]=await next();
+  await new Promise(r=>setTimeout(r,10));
+  await complete(job,{content:"answer"});
+  chunks=await parse(await res);
   const thinking=chunks.map(c=>c.choices[0]?.delta.reasoning_content).filter(Boolean);
   assert.match(thinking[0],/已加入队列/);
   assert.ok(thinking.some(t=>/已领取/.test(t)));
   assert.match(thinking.at(-1),/已回答/);
   assert.equal(chunks.map(c=>c.choices[0]?.delta.content||"").join(""),"answer");
-  assert.equal((await admin("settings",ak,{stream_progress:"no"})).status,400);
-  assert.equal((await admin("settings",ak,{stream_progress:false})).body.stream_progress,false);
-  res=chat({stream:true}); [job]=await next();
-  await complete(job,{content:"answer"});
-  chunks=await parse(await res);
-  assert.equal(chunks.filter(c=>c.choices[0]?.delta.reasoning_content).length,0);
-  assert.equal((await admin("overview",ak)).body.stream_progress,false);
+  assert.equal((await admin("overview",ak)).body.stream_progress,true);
 });
 test("admin page and MCP report the same version as package.json, with a GitHub link",async()=>{
   const {VERSION,REPO_URL}=await import("../src/version.js");

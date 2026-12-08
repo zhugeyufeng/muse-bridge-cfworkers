@@ -134,6 +134,14 @@ function preview(req) {
   const chars = Array.from(c.replace(/\s+/g," ").trim());
   return chars.length > 120 ? chars.slice(0,120).join("") + "…" : chars.join("");
 }
+// Short text of Muse's answer for the history view: the reply text, or the names of the tools it called.
+const ANSWER_PREVIEW = 500;
+function answerPreview(answer) {
+  if (!answer) return null;
+  if (answer.tool_calls) return "[调用工具] " + answer.tool_calls.map(c => c?.function?.name ?? "?").join(", ");
+  const chars = Array.from(typeof answer.content === "string" ? answer.content.trim() : "");
+  return chars.length > ANSWER_PREVIEW ? chars.slice(0,ANSWER_PREVIEW).join("") + "…" : chars.join("");
+}
 function completion(req, answer, id, created) {
   return {id,object:"chat.completion",created,model:req.model,choices:[{index:0,message:{role:"assistant",...answer},finish_reason:answer.tool_calls?"tool_calls":"stop"}],usage:usage(req,answer)};
 }
@@ -189,7 +197,7 @@ export class MuseQueue {
       "CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, created INTEGER NOT NULL, deadline INTEGER NOT NULL, request TEXT NOT NULL, token TEXT, answer TEXT, claimed_at INTEGER, caller_id TEXT, caller_name TEXT)",
       "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v INTEGER)",
       "CREATE TABLE IF NOT EXISTS keys(id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, revoked INTEGER)",
-      "CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY, created INTEGER NOT NULL, finished INTEGER NOT NULL, caller_id TEXT, caller_name TEXT, model TEXT, stream INTEGER, messages INTEGER, status TEXT NOT NULL, prompt_tokens INTEGER, completion_tokens INTEGER, preview TEXT, claimed_at INTEGER, rejected INTEGER, last_error TEXT, late_answer INTEGER)",
+      "CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY, created INTEGER NOT NULL, finished INTEGER NOT NULL, caller_id TEXT, caller_name TEXT, model TEXT, stream INTEGER, messages INTEGER, status TEXT NOT NULL, prompt_tokens INTEGER, completion_tokens INTEGER, preview TEXT, claimed_at INTEGER, rejected INTEGER, last_error TEXT, late_answer INTEGER, answer TEXT)",
       "CREATE INDEX IF NOT EXISTS history_created ON history(created)",
       "CREATE TABLE IF NOT EXISTS usage(day TEXT NOT NULL, caller_id TEXT NOT NULL, caller_name TEXT, requests INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 0, errors INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day,caller_id))"
     ]) this.sql.exec(q);
@@ -198,7 +206,7 @@ export class MuseQueue {
       try { this.sql.exec("ALTER TABLE jobs ADD COLUMN " + col); } catch {}
     }
     // Delivery diagnostics added to history later.
-    for (const col of ["claimed_at INTEGER","rejected INTEGER","last_error TEXT","late_answer INTEGER"]) {
+    for (const col of ["claimed_at INTEGER","rejected INTEGER","last_error TEXT","late_answer INTEGER","answer TEXT"]) {
       try { this.sql.exec("ALTER TABLE history ADD COLUMN " + col); } catch {}
     }
   }
@@ -263,8 +271,8 @@ export class MuseQueue {
   }
   // The admin setting (meta wait_ms) wins over the WAIT_MS variable and the built-in default.
   waitMs() { return this.getMeta("wait_ms") ?? this.defaultWaitMs; }
-  // Streamed waiting progress is on unless turned off in the panel.
-  streamProgress() { return this.getMeta("stream_progress") !== 0; }
+  // Streamed waiting progress (sent as thinking) is off unless turned on in the panel.
+  streamProgress() { return this.getMeta("stream_progress") === 1; }
   pendingCount() { return this.sql.exec("SELECT COUNT(*) AS n FROM jobs WHERE token IS NULL").one().n; }
   // Claim up to `limit` (1-8) pending jobs. With waitSeconds (max 25) this long-polls until a job
   // arrives, so a Muse agent can stay in a claim loop without a hook. Returns null if the caller left.
@@ -405,10 +413,10 @@ export class MuseQueue {
       const prompt_tokens = hasMessages ? promptTokens(req) : 0;
       const completion_tokens = answer ? usage(req,answer).completion_tokens : 0;
       const rejected = this.rejects.get(id);
-      this.sql.exec("INSERT INTO history(id,created,finished,caller_id,caller_name,model,stream,messages,status,prompt_tokens,completion_tokens,preview,claimed_at,rejected,last_error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      this.sql.exec("INSERT INTO history(id,created,finished,caller_id,caller_name,model,stream,messages,status,prompt_tokens,completion_tokens,preview,claimed_at,rejected,last_error,answer) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         id,created,t,caller.id,caller.name,typeof req.model === "string" ? req.model.slice(0,64) : null,req.stream === true ? 1 : 0,
         hasMessages ? req.messages.length : 0,status,prompt_tokens,completion_tokens,this.preview && hasMessages ? preview(req) : null,
-        this.claimedAt.get(id) ?? null,rejected?.count ?? 0,rejected?.last ?? null);
+        this.claimedAt.get(id) ?? null,rejected?.count ?? 0,rejected?.last ?? null,this.preview ? answerPreview(answer) : null);
       this.sql.exec("DELETE FROM history WHERE created < (SELECT created FROM history ORDER BY created DESC LIMIT 1 OFFSET ?)",HISTORY_KEEP-1);
       const ok = status === "ok" ? 1 : 0;
       this.sql.exec("INSERT INTO usage(day,caller_id,caller_name,requests,ok,errors,prompt_tokens,completion_tokens) VALUES(?,?,?,1,?,?,?,?) ON CONFLICT(day,caller_id) DO UPDATE SET caller_name=excluded.caller_name, requests=requests+1, ok=ok+excluded.ok, errors=errors+excluded.errors, prompt_tokens=prompt_tokens+excluded.prompt_tokens, completion_tokens=completion_tokens+excluded.completion_tokens",
