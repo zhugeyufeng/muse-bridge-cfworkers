@@ -266,3 +266,18 @@ test("secrets that are set must differ",async()=>{
   assert.equal((await setup({MUSE_KEY:"client"}).call("/v1/models","client")).status,503);
   assert.equal((await setup({API_KEY:undefined,MUSE_KEY:"same",ADMIN_KEY:"same"}).call("/admin/api/setup")).status,503);
 });
+test("generated keys: sk- for clients by default, prefixed on request",async()=>{
+  const {call,admin}=setup();
+  const ak=await adminKey(admin);
+  const make=async body=>(await admin("keys",ak,body));
+  const sk=(await make({role:"client",name:"a"})).body.key;
+  assert.match(sk,/^sk-[0-9A-Za-z]{48}$/);
+  assert.equal((await call("/v1/models",sk)).status,200);
+  assert.match((await make({role:"client",name:"b",format:"prefixed"})).body.key,/^mbc_[0-9a-f]{64}$/);
+  assert.match((await make({role:"worker",name:"c"})).body.key,/^mbw_[0-9a-f]{64}$/);
+  const wsk=(await make({role:"worker",name:"d",format:"sk"})).body.key;
+  assert.match(wsk,/^sk-/);
+  assert.equal((await call("/worker/status",wsk)).status,200);
+  assert.equal((await call("/v1/models",wsk)).status,401);
+  assert.equal((await make({role:"client",name:"e",format:"bad"})).status,400);
+});

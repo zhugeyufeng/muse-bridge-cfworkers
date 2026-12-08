@@ -143,6 +143,7 @@ p{margin:6px 0}
       <p class="muted">客户端密钥给 OpenAI 兼容客户端用，可按调用方统计用量；Worker 密钥给 Muse 的 bridge.py 用。</p>
       <form id="k-form" class="row">
         <label>类型<select id="k-role"><option value="client">客户端（API）</option><option value="worker">Worker（Muse）</option></select></label>
+        <label>格式<select id="k-format"><option value="sk">sk-…（OpenAI 风格）</option><option value="prefixed">mbc_ / mbw_ 前缀</option></select></label>
         <label style="flex:1">名称<input id="k-name" maxlength="40" placeholder="例如 laptop-cursor" required></label>
         <button class="primary">创建</button>
       </form>
@@ -415,9 +416,11 @@ p{margin:6px 0}
     setKey($("login-key").value.trim());
     api("/admin/api/overview").then(function () { $("login-error").textContent = ""; enter(); }, function (err) { if (err.message !== "401") $("login-error").textContent = err.message; });
   };
+  // Client keys default to sk-, worker keys to the mbw_ prefix; either can be changed.
+  $("k-role").onchange = function () { $("k-format").value = this.value === "client" ? "sk" : "prefixed"; };
   $("k-form").onsubmit = function (e) {
     e.preventDefault();
-    api("/admin/api/keys", {role: $("k-role").value, name: $("k-name").value}).then(function (d) {
+    api("/admin/api/keys", {role: $("k-role").value, format: $("k-format").value, name: $("k-name").value}).then(function (d) {
       $("k-new-key").textContent = d.key; $("k-new").hidden = false; $("k-name").value = ""; return loadKeys();
     }).catch(fail);
   };

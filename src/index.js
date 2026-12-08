@@ -48,7 +48,15 @@ const secretsOk = env => {
   const set = [env.API_KEY, env.MUSE_KEY, env.ADMIN_KEY].filter(Boolean);
   return new Set(set).size === set.length;
 };
-const newKey = role => KEY_PREFIX[role] + hex(crypto.getRandomValues(new Uint8Array(32)));
+const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+// 48 unbiased base62 chars (~285 bits), for OpenAI-style "sk-..." keys that some clients expect.
+function base62(n) {
+  let out = "";
+  while (out.length < n) for (const b of crypto.getRandomValues(new Uint8Array(n))) if (b < 248 && out.length < n) out += BASE62[b % 62];
+  return out;
+}
+const KEY_FORMATS = ["sk","prefixed"];
+const newKey = (role, format = "prefixed") => format === "sk" ? "sk-" + base62(48) : KEY_PREFIX[role] + hex(crypto.getRandomValues(new Uint8Array(32)));
 function same(a, b) {
   if (a.length !== b.length) return false;
   let diff = 0; for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
@@ -369,9 +377,12 @@ export class MuseQueue {
     if (path === "/admin/api/keys") {
       const role = data?.role, name = typeof data?.name === "string" ? data.name.trim().slice(0,40) : "";
       if (role !== "client" && role !== "worker") return error("role must be client or worker",400);
+      // Client keys default to the sk- format OpenAI-compatible clients often require.
+      const format = data.format ?? (role === "client" ? "sk" : "prefixed");
+      if (!KEY_FORMATS.includes(format)) return error("format must be sk or prefixed",400);
       if (!name) return error("name required",400);
       if (this.sql.exec("SELECT COUNT(*) AS n FROM keys WHERE revoked IS NULL AND role!='admin'").one().n >= MAX_KEYS) return error("too many active keys",400);
-      const key = newKey(role);
+      const key = newKey(role,format);
       const id = "key_" + uuid().slice(0,12), created = now();
       this.sql.exec("INSERT INTO keys(id,role,name,hash,created) VALUES(?,?,?,?,?)",id,role,name,hex(await sha256("Bearer " + key)),created);
       return json({id,role,name,created,key},201);
