@@ -63,6 +63,8 @@ ol.steps>li:last-child{border-bottom:0}
 ol.steps>li::before{content:counter(step);position:absolute;left:0;top:14px;width:26px;height:26px;border-radius:50%;background:var(--accent);color:var(--accent-text);font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:center}
 ol.steps h3{font-size:14px;margin:2px 0 4px}
 .copy-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.auto-bar{display:flex;align-items:center;gap:12px;font-size:13px}
+label.auto{flex-direction:row;align-items:center;gap:6px;color:var(--text);font-size:13px;cursor:pointer}
 .bar{height:8px;border-radius:4px;background:var(--accent);min-width:2px}
 h2{font-size:15px;margin:22px 0 10px}
 p{margin:6px 0}
@@ -70,7 +72,7 @@ p{margin:6px 0}
 </style>
 </head>
 <body>
-<header><h1>Muse Bridge 管理</h1><span id="muse-state" class="pill" hidden></span><span class="spacer"></span><button id="logout" hidden>退出</button></header>
+<header><h1>Muse Bridge 管理</h1><span id="muse-state" class="pill" hidden></span><span class="spacer"></span><span id="auto-bar" class="auto-bar" hidden><span class="muted" id="updated"></span><label class="auto"><input type="checkbox" id="auto"> 自动刷新</label></span><button id="logout" hidden>退出</button></header>
 
 <div id="view-setup" class="narrow" hidden><div class="card">
   <h2 style="margin-top:0">管理密钥已生成</h2>
@@ -109,7 +111,7 @@ p{margin:6px 0}
       <div class="stat"><b id="st-claim">–</b><span>最后领取任务</span></div>
       <div class="stat"><b id="st-complete">–</b><span>最后提交回答</span></div>
     </div>
-    <div class="toolbar"><span class="muted" id="queue-note"></span><span class="spacer"></span><span class="muted" id="queue-updated"></span><button id="queue-refresh">刷新</button></div>
+    <div class="toolbar"><span class="muted" id="queue-note"></span><span class="spacer"></span><button id="queue-refresh">刷新</button></div>
     <div class="table-wrap"><table>
       <thead><tr><th>状态</th><th>任务</th><th>调用方</th><th>创建</th><th>剩余</th><th>请求</th><th>预览</th><th></th></tr></thead>
       <tbody id="jobs"></tbody>
@@ -234,7 +236,10 @@ Timeout   至少 250 秒</pre>
   "use strict";
   var STORE = "muse-bridge-admin-key";
   var key = sessionStorage.getItem(STORE) || "";
-  var offset = 0, timer = null, beats = 0, tab = "queue", historyRows = [];
+  var offset = 0, timer = null, beats = 0, tab = "queue", historyRows = [], busy = false;
+  var AUTO = "muse-bridge-admin-auto";
+  // Auto-refresh period per tab, in seconds. The header Muse status refreshes on every tab.
+  var REFRESH = {queue: 5, muse: 5, history: 10, keys: 15, usage: 30};
   var STATUS = {ok:["成功","ok"],timeout:["超时","warn"],canceled:["已取消","bad"],aborted:["客户端断开","bad"],busy:["队列满","warn"],invalid:["无效请求","bad"],error:["错误","bad"]};
   var JOB = {pending:["等待中","warn"],claimed:["处理中","info"],answered:["已回答","ok"]};
   function $(id) { return document.getElementById(id); }
@@ -245,7 +250,7 @@ Timeout   至少 250 秒</pre>
     return n;
   }
   function pill(pair) { return el("span", {cls: "pill " + pair[1], text: pair[0]}); }
-  function show(view) { ["setup","login","app"].forEach(function (v) { $("view-" + v).hidden = v !== view; }); $("logout").hidden = view !== "app"; }
+  function show(view) { ["setup","login","app"].forEach(function (v) { $("view-" + v).hidden = v !== view; }); $("logout").hidden = $("auto-bar").hidden = view !== "app"; }
   function toast(msg) { var t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(function () { t.style.display = "none"; }, 4000); }
   function serverNow() { return Date.now() + offset; }
   function pad(n) { return n < 10 ? "0" + n : String(n); }
@@ -294,16 +299,13 @@ Timeout   至少 250 秒</pre>
       $("st-pending").textContent = pending; $("st-claimed").textContent = claimed;
       $("st-cap").textContent = d.jobs.length + " / " + d.limit;
       $("st-seen").textContent = ago(d.worker_seen); $("st-claim").textContent = ago(d.last_claim); $("st-complete").textContent = ago(d.last_complete);
-      var online = d.worker_seen && serverNow() - d.worker_seen < 90000;
-      var ms = $("muse-state"); ms.hidden = false;
-      ms.className = "pill " + (online ? "ok" : "bad"); ms.textContent = online ? "Muse 在线" : "Muse 未连接";
+      musePill(d);
       var miss = [];
       if (!d.ready.client) miss.push("客户端密钥（调用方现在会收到 503）");
       if (!d.ready.worker) miss.push("Worker 密钥（Muse 现在无法领取任务）");
       $("missing-keys").hidden = !miss.length;
       $("missing-keys").textContent = miss.length ? "还没有可用的" + miss.join("、") + "。请到“密钥”页创建。" : "";
       $("queue-note").textContent = "单个请求最长等待 " + Math.round(d.wait_ms / 1000) + " 秒" + (d.preview ? "" : "；内容预览已关闭（ADMIN_PREVIEW=false）");
-      $("queue-updated").textContent = "更新于 " + clock(serverNow());
       var tb = $("jobs"); tb.textContent = "";
       d.jobs.forEach(function (j) {
         var cancel = el("button", {cls: "danger", text: "取消"});
@@ -436,11 +438,18 @@ Timeout   至少 250 秒</pre>
     });
   }
 
+  function musePill(d) {
+    offset = d.now - Date.now();
+    var online = d.worker_seen && serverNow() - d.worker_seen < 90000;
+    var ms = $("muse-state"); ms.hidden = false;
+    ms.className = "pill " + (online ? "ok" : "bad"); ms.textContent = online ? "Muse 在线" : "Muse 未连接";
+  }
+
   // ---- muse setup ----
   function loadMuse() {
     return api("/admin/api/overview").then(function (d) {
+      musePill(d);
       var online = d.worker_seen && serverNow() - d.worker_seen < 90000, n = $("muse-check");
-      offset = d.now - Date.now();
       if (!d.ready.worker) n.textContent = "还没有可用的 Worker 密钥：先完成第 1 步。";
       else if (online) n.textContent = "Muse 已连接（最后联系 " + ago(d.worker_seen) + "），接入完成。";
       else n.textContent = "已有 Worker 密钥，但还没收到 Muse 的请求" + (d.worker_seen ? "（最后联系 " + ago(d.worker_seen) + "）" : "") + "：按下面步骤完成配置。";
@@ -456,16 +465,42 @@ Timeout   至少 250 秒</pre>
     for (var i = 0; i < btns.length; i++) btns[i].className = btns[i].getAttribute("data-tab") === name ? "active" : "";
     var panels = document.querySelectorAll("[data-panel]");
     for (var j = 0; j < panels.length; j++) panels[j].hidden = panels[j].getAttribute("data-panel") !== name;
-    ({muse: loadMuse, queue: loadQueue, history: function () { return fillCallers().then(function () { return loadHistory(false); }); }, usage: loadUsage, keys: loadKeys})[name]().catch(fail);
+    beats = 0;
+    refresh(true);
+  }
+  // Reload the current tab. Auto refreshes skip while a load is running, and leave history alone
+  // once "加载更多" has been used so the extra pages are not thrown away.
+  function refresh(full) {
+    if (busy) return;
+    var load = {
+      muse: loadMuse, queue: loadQueue, usage: loadUsage, keys: loadKeys,
+      history: function () {
+        if (!full && historyRows.length > 100) return null;
+        return full ? fillCallers().then(function () { return loadHistory(false); }) : loadHistory(false);
+      }
+    }[tab]();
+    if (!load) return;
+    busy = true;
+    load.then(function () { $("updated").textContent = "更新于 " + clock(serverNow()); }, function (e) {
+      if (full) fail(e); else if (e.message !== "401") $("updated").textContent = "刷新失败，稍后自动重试";
+    })
+      .then(function () { busy = false; });
   }
   function enter() {
     show("app"); select(tab);
     clearInterval(timer);
     timer = setInterval(function () {
       tick();
-      if (++beats % 5 === 0 && tab === "queue" && !document.hidden) loadQueue().catch(fail);
+      beats++;
+      if (!$("auto").checked || document.hidden || !key) return;
+      if (beats % REFRESH[tab] === 0) refresh(false);
+      // keep the header Muse status current on tabs that do not load the overview themselves
+      else if (beats % 15 === 0 && tab !== "queue" && tab !== "muse") api("/admin/api/overview").then(musePill, fail);
     }, 1000);
   }
+  $("auto").checked = localStorage.getItem(AUTO) !== "off";
+  $("auto").onchange = function () { localStorage.setItem(AUTO, this.checked ? "on" : "off"); if (this.checked) refresh(false); };
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && key && $("auto").checked && !$("view-app").hidden) refresh(false); });
   var bt = document.querySelectorAll("nav button");
   for (var i = 0; i < bt.length; i++) bt[i].onclick = function () { select(this.getAttribute("data-tab")); };
   Object.keys(STATUS).forEach(function (s) { $("h-status").appendChild(el("option", {value: s, text: STATUS[s][0]})); });
