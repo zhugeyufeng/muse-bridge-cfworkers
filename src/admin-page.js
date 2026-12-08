@@ -125,7 +125,7 @@ p{margin:6px 0}
       <span class="spacer"></span><span class="muted">保留最近 1000 条，只存元数据和预览</span><button id="h-refresh">刷新</button>
     </div>
     <div class="table-wrap"><table>
-      <thead><tr><th>时间</th><th>调用方</th><th>模型</th><th>状态</th><th class="num">耗时</th><th class="num">输入 tok</th><th class="num">输出 tok</th><th>预览</th></tr></thead>
+      <thead><tr><th>时间</th><th>调用方</th><th>模型</th><th>状态</th><th>Muse</th><th class="num">耗时</th><th class="num">输入 tok</th><th class="num">输出 tok</th><th>预览</th></tr></thead>
       <tbody id="history"></tbody>
     </table><div class="empty" id="history-empty">暂无记录</div></div>
     <p style="text-align:center"><button id="h-more" hidden>加载更多</button></p>
@@ -208,6 +208,7 @@ p{margin:6px 0}
 添加后：
 1. 调用 bridge_status 确认连接正常，并告诉我结果。
 2. 进入值守：按连接器 initialize 返回的 instructions，循环调用 wait_for_requests；对每个请求写出回答，并用 submit_answer 提交；没有请求时继续调用，直到我说“停止值守”。
+   注意：调用方只能收到通过 submit_answer 提交的内容。不要把回答写在这个对话里，那样调用方收不到。
 3. 只汇报处理了多少个请求，不复述请求内容。
 4. 把这套流程保存为 skill，以后我说“开始值守 Muse Bridge”就直接开始。</pre>
         </li>
@@ -344,10 +345,23 @@ Timeout   至少 250 秒</pre>
       el("td", {text: h.caller_name || "–"}),
       el("td", {cls: "muted", text: (h.model || "–") + (h.stream ? " · 流式" : "")}),
       el("td", null, pill(STATUS[h.status] || [h.status, ""])),
+      el("td", null, museCell(h)),
       el("td", {cls: "num", text: secs(h.finished - h.created)}),
       el("td", {cls: "num", text: num(h.prompt_tokens)}),
       el("td", {cls: "num", text: num(h.completion_tokens)}),
       el("td", {cls: "wrap", text: h.preview == null ? "–" : (h.preview || "（无文本）")}));
+  }
+  // Where delivery broke down: claimed or not, rejected answers, an answer that came after the caller left.
+  function museCell(h) {
+    if (h.status === "invalid" || h.status === "busy") return el("span", {cls: "muted", text: "–"});
+    var parts = [];
+    if (h.claimed_at) parts.push(el("span", {text: "领取 +" + secs(h.claimed_at - h.created)}));
+    else parts.push(pill(["未领取", "warn"]));
+    if (h.rejected) parts.push(el("span", {cls: "pill bad", title: h.last_error || "", text: "被拒 " + h.rejected + " 次"}));
+    if (h.late_answer) parts.push(el("span", {cls: "pill warn", title: "Muse 在调用方超时或断开之后才提交", text: "回答晚到 +" + secs(h.late_answer - h.created)}));
+    var box = el("span", {style: "display:inline-flex;gap:6px;align-items:center"});
+    parts.forEach(function (n) { box.appendChild(n); });
+    return box;
   }
   function loadHistory(more) {
     var qs = "?limit=100";

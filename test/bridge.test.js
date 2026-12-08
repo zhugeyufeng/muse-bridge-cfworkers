@@ -340,3 +340,56 @@ test("MCP connector: Muse serves a request with wait_for_requests and submit_ans
   const ak=await adminKey(admin);
   assert.ok((await admin("overview",ak)).body.worker_seen);
 });
+test("streamed replies always report usage",async()=>{
+  const {chat,next,complete}=setup();
+  const parse=async res=>(await res.text()).split("\n").filter(l=>l.startsWith("data: {")).map(l=>JSON.parse(l.slice(6)));
+  // no stream_options: usage rides on the finish chunk
+  let res=chat({stream:true}); let [job]=await next();
+  await complete(job,{content:"hello world, this is muse"});
+  let chunks=await parse(await res);
+  const last=chunks.at(-1);
+  assert.equal(last.choices[0].finish_reason,"stop");
+  assert.ok(last.usage.completion_tokens>0);
+  assert.equal(last.usage.total_tokens,last.usage.prompt_tokens+last.usage.completion_tokens);
+  assert.equal(chunks.filter(c=>c.usage).length,1);
+  // include_usage: OpenAI layout, finish chunk without usage then a usage-only chunk
+  res=chat({stream:true,stream_options:{include_usage:true}}); [job]=await next();
+  await complete(job,{content:"hi"});
+  chunks=await parse(await res);
+  assert.equal(chunks.at(-2).choices[0].finish_reason,"stop");
+  assert.equal(chunks.at(-2).usage,undefined);
+  assert.deepEqual(chunks.at(-1).choices,[]);
+  assert.ok(chunks.at(-1).usage.completion_tokens>0);
+});
+test("history shows whether Muse claimed, was rejected, or answered too late",async()=>{
+  const {chat,tool,admin}=setup({WAIT_MS:200});
+  const ak=await adminKey(admin);
+  const history=async()=>(await admin("history",ak)).body.history;
+  // tool results always tell the model the reply must go through submit_answer
+  const list=await (await (await worker.fetch(new Request("https://test/mcp",{method:"POST",headers:{Authorization:"Bearer worker"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list"})}),setup().call.env)).json());
+  assert.match(list.result.tools[0].description,/only receives what you pass to submit_answer/);
+  // 1) claimed, one rejected answer, then delivered
+  let pending=chat({tools:[{type:"function",function:{name:"read"}}]});
+  await new Promise(r=>setTimeout(r,10));
+  let res=(await tool("wait_for_requests",{wait_seconds:1})).structuredContent;
+  assert.match(res.next_step,/submit_answer/);
+  let [job]=res.jobs;
+  await tool("submit_answer",{id:job.id,token:job.token,tool_calls:[{function:{name:"write",arguments:{}}}]});
+  await tool("submit_answer",{id:job.id,token:job.token,content:"ok"});
+  await pending;
+  let [h]=await history();
+  assert.equal(h.status,"ok"); assert.ok(h.claimed_at>=h.created); assert.equal(h.rejected,1); assert.match(h.last_error,/tool not allowed/);
+  // 2) never claimed: times out with claimed_at empty
+  await chat();
+  [h]=await history();
+  assert.equal(h.status,"timeout"); assert.equal(h.claimed_at,null);
+  // 3) claimed, but the answer arrives after the caller timed out
+  pending=chat();
+  await new Promise(r=>setTimeout(r,10));
+  [job]=(await tool("wait_for_requests",{wait_seconds:1})).structuredContent.jobs;
+  await pending;
+  const late=await tool("submit_answer",{id:job.id,token:job.token,content:"too late"});
+  assert.equal(late.isError,true); assert.match(late.structuredContent.error,/timed out or disconnected/);
+  [h]=await history();
+  assert.equal(h.status,"timeout"); assert.ok(h.claimed_at); assert.ok(h.late_answer>=h.finished);
+});

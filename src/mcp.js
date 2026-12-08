@@ -5,8 +5,15 @@
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 export const MCP_SERVER = {name: "muse-bridge", version: "1.2.0"};
 
+// Repeated in tool descriptions and in every wait_for_requests result: some MCP hosts never show the
+// initialize instructions to the model, but tool descriptions and results always reach it.
+export const HOW_TO_ANSWER = "The API caller only receives what you pass to submit_answer. For every job, call " +
+  "submit_answer with its id and token and the reply in content (or tool_calls) before seconds_left runs out. " +
+  "Do not answer in this chat instead: text written here never reaches the caller. Then call wait_for_requests again.";
+
 export const MCP_INSTRUCTIONS = `You are a Muse agent serving an OpenAI-compatible chat API through the muse-bridge connector.
 API callers send chat requests to the bridge; you write the answers.
+The caller only receives what you pass to submit_answer: an answer written in this chat never reaches them.
 
 Serving loop: call wait_for_requests (it waits up to 25 seconds for new requests). For each returned job,
 read the whole request.messages history and request.tools, write the answer and call submit_answer with the
@@ -35,8 +42,7 @@ const TOOLS = [
     name: "wait_for_requests",
     title: "Wait for API requests",
     description: "Wait up to wait_seconds (max 25) for pending chat requests and claim them for you to answer. " +
-      "Returns {jobs:[...]}; each job has id, token, seconds_left and the OpenAI-style request. " +
-      "Answer each with submit_answer before seconds_left runs out, then call this again to keep serving.",
+      "Returns {jobs:[...]}; each job has id, token, seconds_left and the OpenAI-style request. " + HOW_TO_ANSWER,
     inputSchema: {
       type: "object",
       properties: {
@@ -50,8 +56,9 @@ const TOOLS = [
   {
     name: "submit_answer",
     title: "Submit an answer",
-    description: "Send the answer for a claimed job. Give either content (the assistant reply text) or tool_calls " +
-      "(only offered function names, JSON-object arguments). On a validation error fix the answer and retry.",
+    description: "Deliver your answer for a claimed job to the API caller. This is the only way the caller gets a reply. " +
+      "Give either content (the assistant reply text) or tool_calls (only offered function names, JSON-object arguments). " +
+      "On a validation error fix the answer and retry; if the job expired, drop it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -99,14 +106,16 @@ async function callTool(queue, req, name, args) {
   if (name === "wait_for_requests") {
     const jobs = await queue.claimJobs(args.limit ?? 8, args.wait_seconds ?? 25, req.signal);
     const t = Date.now() / 1000;
-    return text({jobs: (jobs ?? []).map(j => ({id: j.id, token: j.token, seconds_left: Math.max(0, Math.floor(j.deadline - t)), request: j.request}))});
+    const list = (jobs ?? []).map(j => ({id: j.id, token: j.token, seconds_left: Math.max(0, Math.floor(j.deadline - t)), request: j.request}));
+    return text(list.length ? {jobs: list, next_step: HOW_TO_ANSWER} : {jobs: [], next_step: "No requests yet. Call wait_for_requests again."});
   }
   if (name === "submit_answer") {
     if (typeof args.id !== "string" || typeof args.token !== "string") return text({error: "id and token required"}, true);
     const answer = args.tool_calls !== undefined ? {tool_calls: args.tool_calls} : {content: args.content};
     const [status, message] = queue.completeJob(args.id, args.token, answer);
-    if (status === 200) return text({ok: true});
-    return text({error: message, retry: status === 400}, true);
+    if (status === 200) return text({ok: true, next_step: "Delivered to the caller. Call wait_for_requests for the next request."});
+    if (status === 400) return text({error: message, retry: true, next_step: "Fix the answer and call submit_answer again with the same id and token."}, true);
+    return text({error: message, retry: false, next_step: "This job expired or the caller disconnected; drop it and call wait_for_requests."}, true);
   }
   return null;
 }

@@ -117,7 +117,8 @@ const promptTokens = req => estimate(JSON.stringify(req.messages)+JSON.stringify
 function usage(req, answer) {
   const prompt_tokens = promptTokens(req);
   const completion_tokens = estimate(answer.tool_calls ? JSON.stringify(answer.tool_calls) : answer.content);
-  return {prompt_tokens,completion_tokens,total_tokens:prompt_tokens+completion_tokens};
+  return {prompt_tokens,completion_tokens,total_tokens:prompt_tokens+completion_tokens,
+    prompt_tokens_details:{cached_tokens:0},completion_tokens_details:{reasoning_tokens:0}};
 }
 // Short text of the last user message, for the admin queue/history views.
 function preview(req) {
@@ -141,8 +142,11 @@ function* chunks(req, answer, id, created) {
     const chars = Array.from(answer.content);
     for (let i=0;i<chars.length;i+=120) yield make({content:chars.slice(i,i+120).join("")});
   }
-  yield make({},answer.tool_calls?"tool_calls":"stop");
-  if (req.stream_options?.include_usage) yield {...base,choices:[],usage:usage(req,answer)};
+  const finish = make({},answer.tool_calls?"tool_calls":"stop");
+  // With stream_options.include_usage follow OpenAI: a final chunk with empty choices carries usage.
+  // Without it many CLIs still read usage from the last chunk, so attach it to the finish chunk.
+  if (req.stream_options?.include_usage) { yield finish; yield {...base,choices:[],usage:usage(req,answer)}; }
+  else yield {...finish,usage:usage(req,answer)};
 }
 const FAILURES = {
   canceled: ["request canceled by bridge admin",503,"server_error"],
@@ -175,17 +179,23 @@ export class MuseQueue {
     this.claimers = new Set(); // long-polling wait_for_requests calls waiting for a new job
     this.ended = new Map();   // job id -> why it left the queue early (canceled / aborted)
     this.touched = new Map(); // throttles meta timestamp writes
+    this.claimedAt = new Map(); // job id -> when Muse claimed it (kept for the history row)
+    this.rejects = new Map();   // job id -> {count, last} rejected submit_answer attempts
     for (const q of [
       "CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, created INTEGER NOT NULL, deadline INTEGER NOT NULL, request TEXT NOT NULL, token TEXT, answer TEXT, claimed_at INTEGER, caller_id TEXT, caller_name TEXT)",
       "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v INTEGER)",
       "CREATE TABLE IF NOT EXISTS keys(id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, revoked INTEGER)",
-      "CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY, created INTEGER NOT NULL, finished INTEGER NOT NULL, caller_id TEXT, caller_name TEXT, model TEXT, stream INTEGER, messages INTEGER, status TEXT NOT NULL, prompt_tokens INTEGER, completion_tokens INTEGER, preview TEXT)",
+      "CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY, created INTEGER NOT NULL, finished INTEGER NOT NULL, caller_id TEXT, caller_name TEXT, model TEXT, stream INTEGER, messages INTEGER, status TEXT NOT NULL, prompt_tokens INTEGER, completion_tokens INTEGER, preview TEXT, claimed_at INTEGER, rejected INTEGER, last_error TEXT, late_answer INTEGER)",
       "CREATE INDEX IF NOT EXISTS history_created ON history(created)",
       "CREATE TABLE IF NOT EXISTS usage(day TEXT NOT NULL, caller_id TEXT NOT NULL, caller_name TEXT, requests INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 0, errors INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day,caller_id))"
     ]) this.sql.exec(q);
     // Upgrade a jobs table created by v1.0.0.
     for (const col of ["claimed_at INTEGER","caller_id TEXT","caller_name TEXT"]) {
       try { this.sql.exec("ALTER TABLE jobs ADD COLUMN " + col); } catch {}
+    }
+    // Delivery diagnostics added to history later.
+    for (const col of ["claimed_at INTEGER","rejected INTEGER","last_error TEXT","late_answer INTEGER"]) {
+      try { this.sql.exec("ALTER TABLE history ADD COLUMN " + col); } catch {}
     }
   }
   prune() { this.sql.exec("DELETE FROM jobs WHERE deadline <= ?",now()); }
@@ -270,6 +280,7 @@ export class MuseQueue {
     const jobs = rows.map(row => {
       const token = uuid();
       this.sql.exec("UPDATE jobs SET token=?, claimed_at=? WHERE id=?",token,t,row.id);
+      this.claimedAt.set(row.id,t);
       return {id:row.id,received_at:row.created/1000,deadline:row.deadline/1000,token,request:JSON.parse(row.request)};
     });
     if (jobs.length) this.touch("last_claim");
@@ -278,10 +289,19 @@ export class MuseQueue {
   // Store Muse's answer for a claimed job. Returns [httpStatus, errorMessage].
   completeJob(id, token, rawAnswer) {
     const row = this.sql.exec("SELECT request,token,answer FROM jobs WHERE id=?",id).toArray()[0];
-    if (!row || row.token !== token) return [409,"job expired or invalid claim"];
+    if (!row) {
+      // Muse answered after the caller timed out or disconnected: note it on the finished history row.
+      this.sql.exec("UPDATE history SET late_answer=? WHERE id=? AND late_answer IS NULL",now(),id);
+      return [409,"job expired: the caller already timed out or disconnected"];
+    }
+    if (row.token !== token) return [409,"invalid claim token"];
     if (row.answer !== null) return [200,null];
     let answer;
-    try { answer = normalize(rawAnswer,JSON.parse(row.request)); } catch(e) { return [400,e.message]; }
+    try { answer = normalize(rawAnswer,JSON.parse(row.request)); } catch(e) {
+      const r = this.rejects.get(id) ?? {count:0};
+      this.rejects.set(id,{count:r.count+1,last:String(e.message).slice(0,200)});
+      return [400,e.message];
+    }
     this.sql.exec("UPDATE jobs SET answer=? WHERE id=?",JSON.stringify(answer),id);
     this.touch("last_complete");
     this.waiters.get(id)?.();
@@ -352,15 +372,17 @@ export class MuseQueue {
       const t = now();
       const prompt_tokens = hasMessages ? promptTokens(req) : 0;
       const completion_tokens = answer ? usage(req,answer).completion_tokens : 0;
-      this.sql.exec("INSERT INTO history(id,created,finished,caller_id,caller_name,model,stream,messages,status,prompt_tokens,completion_tokens,preview) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      const rejected = this.rejects.get(id);
+      this.sql.exec("INSERT INTO history(id,created,finished,caller_id,caller_name,model,stream,messages,status,prompt_tokens,completion_tokens,preview,claimed_at,rejected,last_error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         id,created,t,caller.id,caller.name,typeof req.model === "string" ? req.model.slice(0,64) : null,req.stream === true ? 1 : 0,
-        hasMessages ? req.messages.length : 0,status,prompt_tokens,completion_tokens,this.preview && hasMessages ? preview(req) : null);
+        hasMessages ? req.messages.length : 0,status,prompt_tokens,completion_tokens,this.preview && hasMessages ? preview(req) : null,
+        this.claimedAt.get(id) ?? null,rejected?.count ?? 0,rejected?.last ?? null);
       this.sql.exec("DELETE FROM history WHERE created < (SELECT created FROM history ORDER BY created DESC LIMIT 1 OFFSET ?)",HISTORY_KEEP-1);
       const ok = status === "ok" ? 1 : 0;
       this.sql.exec("INSERT INTO usage(day,caller_id,caller_name,requests,ok,errors,prompt_tokens,completion_tokens) VALUES(?,?,?,1,?,?,?,?) ON CONFLICT(day,caller_id) DO UPDATE SET caller_name=excluded.caller_name, requests=requests+1, ok=ok+excluded.ok, errors=errors+excluded.errors, prompt_tokens=prompt_tokens+excluded.prompt_tokens, completion_tokens=completion_tokens+excluded.completion_tokens",
         day(t),caller.id,caller.name,ok,1-ok,prompt_tokens,completion_tokens);
       this.sql.exec("DELETE FROM usage WHERE day < ?",day(t-USAGE_DAYS*86400000));
-    } catch {}
+    } catch {} finally { this.claimedAt.delete(id); this.rejects.delete(id); }
   }
   async admin(req, path) {
     const q = new URL(req.url).searchParams;
