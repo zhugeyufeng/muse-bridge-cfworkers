@@ -9,72 +9,114 @@ const PAGE = `<!DOCTYPE html>
 <meta name="referrer" content="no-referrer">
 <title>Muse Bridge 管理</title>
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--text:#1d2129;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--accent-text:#fff;
---ok:#15803d;--ok-bg:#dcfce7;--warn:#b45309;--warn-bg:#fef3c7;--info:#1d4ed8;--info-bg:#dbeafe;--bad:#b91c1c;--bad-bg:#fee2e2;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a21;--text:#e5e7eb;--muted:#9ca3af;--line:#2a2f3a;--accent:#3b82f6;
---ok:#4ade80;--ok-bg:#14301f;--warn:#fbbf24;--warn-bg:#3a2c0c;--info:#93c5fd;--info-bg:#172a4a;--bad:#f87171;--bad-bg:#3b1717}}
+:root{
+--primary:#155bd4;--primary-hover:#356fd4;--primary-active:#114bae;--primary-bg:#e6efff;
+--ok:#45a110;--ok-bg:#efffe6;--warn:#ed6a18;--warn-bg:#ffefe6;--bad:#d42f15;--bad-bg:#ffe9e6;--info:#155bd4;--info-bg:#e6efff;
+--text:#333;--hint:#999;--disabled:#ccc;--line:#e0e0e0;--bg:#f7f7f7;--card:#fff;--hover:#f7f7f7;
+--muted:var(--hint);--accent:var(--primary);--accent-text:#fff;
+--shadow:0 2px 16px 0 rgba(0,0,0,.1);--radius-s:2px;--radius-m:4px;
+--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root{--text:#e8e8e8;--hint:#8c8c8c;--disabled:#595959;--line:#3a3a3a;--bg:#141414;--card:#1f1f1f;--hover:#2a2a2a;
+--primary-bg:#14233f;--ok-bg:#17280e;--warn-bg:#3a2210;--bad-bg:#3a1712;--info-bg:#14233f;--shadow:0 2px 16px 0 rgba(0,0,0,.5)}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
-.ver{color:var(--muted);font-size:13px;text-decoration:none}.ver:hover{text-decoration:underline}
-header{display:flex;align-items:center;gap:12px;padding:14px 24px;border-bottom:1px solid var(--line);background:var(--card)}
-header h1{font-size:16px;margin:0;font-weight:600}
-header .spacer{flex:1}
-main,.narrow{max-width:1180px;margin:0 auto;padding:20px 24px}
-.narrow{max-width:520px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px}
-nav{display:flex;gap:4px;margin-bottom:16px;border-bottom:1px solid var(--line)}
-nav button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);padding:8px 14px;font-weight:500}
-nav button.active{color:var(--text);border-bottom-color:var(--accent)}
-button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:6px;padding:6px 12px}
-button:hover{border-color:var(--muted)}
-button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
-button.danger{color:var(--bad)}
-button:disabled{opacity:.5;cursor:default}
-input,select{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
-label{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:13px}
-.row{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}
-.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-.stat b{display:block;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
-.stat span{color:var(--muted);font-size:12px}
-.table-wrap{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow-x:auto}
+body{margin:0;background:var(--bg);color:var(--text);font-size:14px;line-height:20px;
+font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,"Segoe UI",Arial,"PingFang SC","Hiragino Sans GB","Microsoft Yahei",STHeiti,SimSun,sans-serif}
+a{color:var(--primary);text-decoration:none}a:hover{color:var(--primary-hover)}
+/* frame: main navigation on the left, content with a sticky title bar */
+.layout{display:flex;min-height:100vh}
+.sidebar{flex:0 0 168px;background:var(--card);border-right:1px solid var(--line);position:sticky;top:0;height:100vh;display:flex;flex-direction:column}
+.brand{padding:16px;border-bottom:1px solid var(--line)}
+.brand b{display:block;font-size:16px;line-height:24px;font-weight:500}
+.ver{color:var(--hint);font-size:12px;line-height:18px}.ver:hover{color:var(--primary)}
+nav{display:flex;flex-direction:column;padding:8px 0}
+nav button{border:0;border-radius:0;background:none;color:var(--text);text-align:left;height:40px;padding:0 16px 0 24px;border-left:2px solid transparent}
+nav button:hover{background:var(--hover);color:var(--primary);border-color:transparent;border-left-color:transparent}
+nav button.active{background:var(--primary-bg);color:var(--primary);font-weight:500;border-left-color:var(--primary)}
+.content{flex:1;min-width:0;display:flex;flex-direction:column}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;height:56px;padding:0 24px;background:var(--card);border-bottom:1px solid var(--line)}
+header h1{font-size:16px;line-height:24px;margin:0;font-weight:500}
+header .spacer,.toolbar .spacer{flex:1}
+main{padding:16px 24px 32px;max-width:1400px;width:100%}
+.narrow{max-width:520px;width:100%;margin:56px auto;padding:0 16px}
+.card{background:var(--card);border-radius:var(--radius-m);padding:16px 24px}
+section>.card+.card,section>.card+h2{margin-top:16px}
+h2{font-size:16px;line-height:24px;font-weight:500;margin:24px 0 12px}
+h3{font-size:14px;line-height:20px;font-weight:500;margin:0 0 4px}
+p{margin:8px 0}
+/* controls: 32px high, 2px corners */
+button{font:inherit;cursor:pointer;height:32px;padding:0 16px;border:1px solid var(--line);border-radius:var(--radius-s);background:var(--card);color:var(--text);white-space:nowrap}
+button:hover{border-color:var(--primary);color:var(--primary)}
+button:active{border-color:var(--primary-active);color:var(--primary-active)}
+button.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+button.primary:hover{background:var(--primary-hover);border-color:var(--primary-hover);color:#fff}
+button.primary:active{background:var(--primary-active);border-color:var(--primary-active)}
+button.danger{color:var(--bad)}button.danger:hover{border-color:var(--bad);color:var(--bad)}
+button.link{height:auto;padding:0;border:0;background:none;color:var(--primary)}button.link:hover{color:var(--primary-hover)}
+button:disabled,button:disabled:hover{cursor:not-allowed;color:var(--disabled);background:var(--bg);border-color:var(--line)}
+input,select{font:inherit;height:32px;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:var(--radius-s);padding:0 8px}
+input[type=checkbox]{height:auto;accent-color:var(--primary)}
+input:hover,select:hover{border-color:var(--primary-hover)}
+input:focus,select:focus{outline:0;border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-bg)}
+input::placeholder{color:var(--disabled)}
+label{display:flex;flex-direction:column;gap:4px;color:var(--text)}
+.row{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+/* data */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:16px;margin-bottom:16px}
+.stat{background:var(--card);border-radius:var(--radius-m);padding:16px 24px}
+.stat span{display:block;color:var(--hint);font-size:14px;line-height:20px}
+.stat b{display:block;margin-top:8px;font-size:24px;line-height:30px;font-weight:600;font-variant-numeric:tabular-nums}
+.toolbar{display:flex;gap:16px;align-items:center;flex-wrap:wrap;background:var(--card);border-radius:var(--radius-m) var(--radius-m) 0 0;padding:16px 24px;border-bottom:1px solid var(--line)}
+.toolbar+.table-wrap{border-radius:0 0 var(--radius-m) var(--radius-m)}
+.table-wrap{background:var(--card);border-radius:var(--radius-m);overflow-x:auto}
 table{width:100%;border-collapse:collapse}
-th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
-th{color:var(--muted);font-weight:500;font-size:12px}
+th,td{text-align:left;padding:12px 16px;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
+th{background:var(--bg);color:var(--text);font-weight:500}
+tbody tr:hover td{background:var(--hover)}
 tr:last-child td{border-bottom:0}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
-td.wrap{white-space:normal;min-width:220px;max-width:420px;color:var(--muted)}
-.mono{font-family:var(--mono);font-size:12px}
-.muted{color:var(--muted)}
-.empty{padding:28px;text-align:center;color:var(--muted)}
-.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:500;background:var(--line);color:var(--muted)}
-.pill.ok{background:var(--ok-bg);color:var(--ok)}.pill.warn{background:var(--warn-bg);color:var(--warn)}
-.pill.info{background:var(--info-bg);color:var(--info)}.pill.bad{background:var(--bad-bg);color:var(--bad)}
-.toolbar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
-.toolbar .spacer{flex:1}
+td.wrap{white-space:normal;min-width:220px;max-width:420px;color:var(--hint)}
+.mono{font-family:var(--mono);font-size:12px;line-height:18px}
+.muted{color:var(--hint)}
+.empty{padding:40px 16px;text-align:center;color:var(--hint)}
+.pill{display:inline-block;padding:0 4px;border-radius:var(--radius-s);font-size:12px;line-height:18px;background:var(--bg);color:var(--hint);border:1px solid var(--line)}
+.pill.ok{background:var(--ok-bg);color:var(--ok);border-color:transparent}.pill.warn{background:var(--warn-bg);color:var(--warn);border-color:transparent}
+.pill.info{background:var(--info-bg);color:var(--info);border-color:transparent}.pill.bad{background:var(--bad-bg);color:var(--bad);border-color:transparent}
 .secret{display:flex;gap:8px;align-items:center;margin:12px 0}
-.secret code{flex:1;font-family:var(--mono);font-size:13px;padding:10px;border-radius:6px;background:var(--bg);border:1px solid var(--line);word-break:break-all}
-.notice{border-left:3px solid var(--warn);background:var(--warn-bg);color:var(--text);padding:10px 12px;border-radius:6px;margin:12px 0}
+.secret code{flex:1;font-family:var(--mono);font-size:12px;line-height:18px;padding:7px 8px;border-radius:var(--radius-s);background:var(--bg);border:1px solid var(--line);word-break:break-all}
+.notice{background:var(--warn-bg);color:var(--text);padding:8px 16px;border-radius:var(--radius-s);margin:0 0 16px}
+.card .notice{margin:12px 0}
 .err{color:var(--bad)}
-pre.code{margin:8px 0 0;padding:10px 12px;border-radius:6px;background:var(--bg);border:1px solid var(--line);font-family:var(--mono);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all}
+pre.code{margin:8px 0 0;padding:12px 16px;border-radius:var(--radius-s);background:var(--bg);border:1px solid var(--line);font-family:var(--mono);font-size:12px;line-height:20px;white-space:pre-wrap;word-break:break-all}
 pre.prompt{max-height:360px;overflow:auto}
 ol.steps{margin:0;padding-left:0;list-style:none;counter-reset:step}
-ol.steps>li{counter-increment:step;position:relative;padding:14px 0 14px 40px;border-bottom:1px solid var(--line)}
+ol.steps>li{counter-increment:step;position:relative;padding:16px 0 16px 40px;border-bottom:1px solid var(--line)}
 ol.steps>li:last-child{border-bottom:0}
-ol.steps>li::before{content:counter(step);position:absolute;left:0;top:14px;width:26px;height:26px;border-radius:50%;background:var(--accent);color:var(--accent-text);font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:center}
-ol.steps h3{font-size:14px;margin:2px 0 4px}
+ol.steps>li::before{content:counter(step);position:absolute;left:0;top:16px;width:24px;height:24px;border-radius:50%;background:var(--primary);color:#fff;font-size:14px;font-weight:500;display:flex;align-items:center;justify-content:center}
 .copy-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
-.auto-bar{display:flex;align-items:center;gap:12px;font-size:13px}
-label.auto{flex-direction:row;align-items:center;gap:6px;color:var(--text);font-size:13px;cursor:pointer}
-.bar{height:8px;border-radius:4px;background:var(--accent);min-width:2px}
-h2{font-size:15px;margin:22px 0 10px}
-p{margin:6px 0}
-#toast{position:fixed;right:20px;bottom:20px;max-width:360px;padding:10px 14px;border-radius:8px;background:var(--text);color:var(--bg);display:none}
+.auto-bar{display:flex;align-items:center;gap:16px}
+label.auto{flex-direction:row;align-items:center;gap:8px;cursor:pointer;white-space:nowrap}
+.bar{height:8px;border-radius:var(--radius-s);background:var(--primary);min-width:2px}
+#toast{position:fixed;left:50%;top:72px;transform:translateX(-50%);z-index:20;max-width:480px;padding:8px 16px;border-radius:var(--radius-m);background:var(--card);color:var(--text);box-shadow:var(--shadow);display:none}
+@media (max-width:760px){.layout{flex-direction:column}.sidebar{position:static;height:auto;flex:none;border-right:0;border-bottom:1px solid var(--line)}
+nav{flex-direction:row;overflow-x:auto;padding:0}nav button{border-left:0;border-bottom:2px solid transparent;padding:0 16px}nav button.active{border-bottom-color:var(--primary)}
+header{padding:0 16px}main{padding:16px}.toolbar,.card,.stat{padding:16px}}
 </style>
 </head>
 <body>
-<header><h1>Muse Bridge 管理</h1><a class="ver" href="__REPO_URL__" target="_blank" rel="noopener noreferrer" title="在 GitHub 查看源码和更新">v__VERSION__ · GitHub</a><span id="muse-state" class="pill" hidden></span><span class="spacer"></span><span id="auto-bar" class="auto-bar" hidden><span class="muted" id="updated"></span><label class="auto"><input type="checkbox" id="auto"> 自动刷新</label></span><button id="logout" hidden>退出</button></header>
+<div class="layout">
+<aside class="sidebar" id="sidebar" hidden>
+  <div class="brand"><b>Muse Bridge</b><a class="ver" href="__REPO_URL__" target="_blank" rel="noopener noreferrer" title="在 GitHub 查看源码和更新">__VERSION__ · GitHub</a></div>
+  <nav>
+    <button data-tab="queue" class="active">队列</button>
+    <button data-tab="history">请求历史</button>
+    <button data-tab="usage">用量</button>
+    <button data-tab="keys">密钥</button>
+    <button data-tab="muse">接入 Muse</button>
+  </nav>
+</aside>
+<div class="content">
+<header><h1 id="page-title">Muse Bridge 管理</h1><span id="muse-state" class="pill" hidden></span><span class="spacer"></span><span id="auto-bar" class="auto-bar" hidden><span class="muted" id="updated"></span><label class="auto"><input type="checkbox" id="auto"> 自动刷新</label></span><button id="logout" hidden>退出</button></header>
 
 <div id="view-setup" class="narrow" hidden><div class="card">
   <h2 style="margin-top:0">管理密钥已生成</h2>
@@ -95,23 +137,16 @@ p{margin:6px 0}
 </div></div>
 
 <main id="view-app" hidden>
-  <nav>
-    <button data-tab="queue" class="active">队列</button>
-    <button data-tab="history">请求历史</button>
-    <button data-tab="usage">用量</button>
-    <button data-tab="keys">密钥</button>
-    <button data-tab="muse">接入 Muse</button>
-  </nav>
 
   <section data-panel="queue">
     <div class="notice" id="missing-keys" hidden></div>
     <div class="stats">
-      <div class="stat"><b id="st-pending">–</b><span>等待中</span></div>
-      <div class="stat"><b id="st-claimed">–</b><span>Muse 处理中</span></div>
-      <div class="stat"><b id="st-cap">–</b><span>队列占用</span></div>
-      <div class="stat"><b id="st-seen">–</b><span>Muse 最后联系</span></div>
-      <div class="stat"><b id="st-claim">–</b><span>最后领取任务</span></div>
-      <div class="stat"><b id="st-complete">–</b><span>最后提交回答</span></div>
+      <div class="stat"><b id="st-pending">-</b><span>等待中</span></div>
+      <div class="stat"><b id="st-claimed">-</b><span>Muse 处理中</span></div>
+      <div class="stat"><b id="st-cap">-</b><span>队列占用</span></div>
+      <div class="stat"><b id="st-seen">-</b><span>Muse 最后联系</span></div>
+      <div class="stat"><b id="st-claim">-</b><span>最后领取任务</span></div>
+      <div class="stat"><b id="st-complete">-</b><span>最后提交回答</span></div>
     </div>
     <div class="toolbar">
       <label class="auto">单个请求最长等待 <input id="wait-sec" type="number" min="60" max="1800" step="30" style="width:90px"> 秒</label>
@@ -138,7 +173,7 @@ p{margin:6px 0}
   </section>
 
   <section data-panel="usage" hidden>
-    <div class="toolbar">
+    <div class="toolbar" style="border-radius:var(--radius-m);border-bottom:0">
       <select id="u-days"><option value="1">今天</option><option value="7" selected>最近 7 天</option><option value="30">最近 30 天</option><option value="90">最近 90 天</option></select>
       <span class="spacer"></span><span class="muted">按 UTC 日期统计；token 为字符数估算</span><button id="u-refresh">刷新</button>
     </div>
@@ -236,6 +271,8 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
     </div>
   </section>
 </main>
+</div>
+</div>
 <div id="toast"></div>
 
 <script>
@@ -257,15 +294,16 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
     return n;
   }
   function pill(pair) { return el("span", {cls: "pill " + pair[1], text: pair[0]}); }
-  function show(view) { ["setup","login","app"].forEach(function (v) { $("view-" + v).hidden = v !== view; }); $("logout").hidden = $("auto-bar").hidden = view !== "app"; }
+  function show(view) { ["setup","login","app"].forEach(function (v) { $("view-" + v).hidden = v !== view; }); $("logout").hidden = $("auto-bar").hidden = $("sidebar").hidden = view !== "app";
+    if (view !== "app") $("page-title").textContent = "Muse Bridge 管理"; }
   function toast(msg) { var t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(function () { t.style.display = "none"; }, 4000); }
   function serverNow() { return Date.now() + offset; }
   function pad(n) { return n < 10 ? "0" + n : String(n); }
   function clock(ms) {
-    if (!ms) return "–";
+    if (!ms) return "-";
     var d = new Date(ms), today = new Date();
     var hm = pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
-    return d.toDateString() === today.toDateString() ? hm : (d.getMonth() + 1) + "/" + d.getDate() + " " + hm;
+    return d.toDateString() === today.toDateString() ? hm : d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hm;
   }
   function ago(ms) {
     if (!ms) return "从未";
@@ -325,7 +363,7 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
         tb.appendChild(el("tr", null,
           el("td", null, pill(JOB[j.status] || [j.status, ""])),
           el("td", {cls: "mono", title: j.id, text: j.id.slice(0, 12)}),
-          el("td", {text: j.caller || "–"}),
+          el("td", {text: j.caller || "-"}),
           el("td", {text: clock(j.created)}),
           el("td", {cls: "mono", "data-deadline": String(j.deadline)}),
           el("td", {cls: "muted", text: j.model + (j.stream ? " · 流式" : "") + " · " + j.messages + " 条" + (j.tools ? " · " + j.tools + " 工具" : "")}),
@@ -349,19 +387,19 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
   function historyRow(h) {
     return el("tr", null,
       el("td", {text: clock(h.created)}),
-      el("td", {text: h.caller_name || "–"}),
-      el("td", {cls: "muted", text: (h.model || "–") + (h.stream ? " · 流式" : "")}),
+      el("td", {text: h.caller_name || "-"}),
+      el("td", {cls: "muted", text: (h.model || "-") + (h.stream ? " · 流式" : "")}),
       el("td", null, pill(STATUS[h.status] || [h.status, ""])),
       el("td", null, museCell(h)),
       el("td", {cls: "num", text: secs(h.finished - h.created)}),
       el("td", {cls: "num", text: num(h.prompt_tokens)}),
       el("td", {cls: "num", text: num(h.completion_tokens)}),
-      el("td", {cls: "wrap", text: h.preview == null ? "–" : (h.preview || "（无文本）")}),
-      el("td", {cls: "wrap", text: h.answer == null ? "–" : (h.answer || "（空回答）")}));
+      el("td", {cls: "wrap", text: h.preview == null ? "-" : (h.preview || "（无文本）")}),
+      el("td", {cls: "wrap", text: h.answer == null ? "-" : (h.answer || "（空回答）")}));
   }
   // Where delivery broke down: claimed or not, rejected answers, an answer that came after the caller left.
   function museCell(h) {
-    if (h.status === "invalid" || h.status === "busy") return el("span", {cls: "muted", text: "–"});
+    if (h.status === "invalid" || h.status === "busy") return el("span", {cls: "muted", text: "-"});
     if (h.status === "relay") return el("span", {cls: "muted", title: "bridge 直接让客户端执行 towery read / send，不经过 Muse", text: "bridge 处理"});
     var parts = [];
     if (h.claimed_at) parts.push(el("span", {text: "领取 +" + secs(h.claimed_at - h.created)}));
@@ -403,7 +441,7 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
           el("td", {cls: "num", text: num(c.requests)}),
           el("td", {cls: "num", text: num(c.ok)}),
           el("td", {cls: "num", text: num(c.errors)}),
-          el("td", {cls: "num", text: c.requests ? Math.round(c.ok * 100 / c.requests) + "%" : "–"}),
+          el("td", {cls: "num", text: c.requests ? Math.round(c.ok * 100 / c.requests) + "%" : "-"}),
           el("td", {cls: "num", text: num(c.prompt_tokens)}),
           el("td", {cls: "num", text: num(c.completion_tokens)})));
       });
@@ -448,7 +486,7 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
           el("td", null, k.name, env ? el("span", {cls: "muted", text: "（Secret）"}) : null),
           el("td", {text: k.role === "client" ? "客户端" : "Worker"}),
           el("td", {cls: "muted", text: env ? "wrangler secret" : "管理面板"}),
-          el("td", {text: k.created ? clock(k.created) : "–"}),
+          el("td", {text: k.created ? clock(k.created) : "-"}),
           el("td", {text: ago(k.last_used)}),
           el("td", null, k.revoked ? pill([env ? "已停用" : "已吊销", "bad"]) : pill(["有效", "ok"])),
           el("td", null, action)));
@@ -493,7 +531,10 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
   function select(name) {
     tab = name;
     var btns = document.querySelectorAll("nav button");
-    for (var i = 0; i < btns.length; i++) btns[i].className = btns[i].getAttribute("data-tab") === name ? "active" : "";
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].className = btns[i].getAttribute("data-tab") === name ? "active" : "";
+      if (btns[i].className) $("page-title").textContent = btns[i].textContent;
+    }
     var panels = document.querySelectorAll("[data-panel]");
     for (var j = 0; j < panels.length; j++) panels[j].hidden = panels[j].getAttribute("data-panel") !== name;
     beats = 0;
@@ -551,7 +592,7 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
   };
   $("wait-save").onclick = function () {
     var sec = Number($("wait-sec").value);
-    if (!(sec >= 60 && sec <= 1800)) { toast("请输入 60–1800 之间的秒数"); return; }
+    if (!(sec >= 60 && sec <= 1800)) { toast("请输入 60-1800 之间的秒数"); return; }
     api("/admin/api/settings", {wait_seconds: sec}).then(function () {
       toast("已保存：之后的新请求最长等待 " + sec + " 秒"); $("wait-sec").blur(); return loadQueue();
     }).catch(fail);

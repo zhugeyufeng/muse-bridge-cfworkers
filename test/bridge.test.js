@@ -439,7 +439,7 @@ test("admin page and MCP report the same version as package.json, with a GitHub 
   assert.equal(JSON.parse(readFileSync(new URL("../package.json",import.meta.url))).version,VERSION);
   const {call}=setup();
   const html=await (await call("/admin")).text();
-  assert.ok(html.includes("v"+VERSION+" · GitHub"));
+  assert.ok(html.includes(">"+VERSION+" · GitHub<"));
   assert.ok(html.includes('href="'+REPO_URL+'"'));
   assert.ok(!html.includes("__VERSION__")&&!html.includes("__REPO_URL__"));
   const {MCP_SERVER}=await import("../src/mcp.js");
