@@ -393,3 +393,17 @@ test("history shows whether Muse claimed, was rejected, or answered too late",as
   [h]=await history();
   assert.equal(h.status,"timeout"); assert.ok(h.claimed_at); assert.ok(h.late_answer>=h.finished);
 });
+test("admin can change how long requests wait for Muse",async()=>{
+  const {chat,next,admin}=setup({WAIT_MS:undefined});
+  const ak=await adminKey(admin);
+  assert.equal((await admin("overview",ak)).body.wait_ms,600000);
+  assert.equal((await admin("settings",ak,{wait_seconds:30})).status,400);
+  assert.equal((await admin("settings",ak,{wait_seconds:4000})).status,400);
+  assert.equal((await admin("settings",ak,{wait_seconds:900})).body.wait_ms,900000);
+  const pending=chat({stream:true});
+  const [job]=await next();
+  const created=(await admin("overview",ak)).body.jobs[0];
+  assert.equal(created.deadline-created.created,900000);
+  assert.ok(job.seconds_left>=895);
+  (await pending).body.cancel();
+});

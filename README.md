@@ -46,7 +46,7 @@ Muse 会添加连接器（密钥通过它的安全凭据输入提供，不要直
 然后循环调用 `wait_for_requests` / `submit_answer` 值守请求，直到你说“停止值守”。
 页面顶部显示“Muse 已连接”即完成。
 
-Muse 只在值守期间处理请求：对话停止后新请求会排队，240 秒无人处理即超时。
+Muse 只在值守期间处理请求：对话停止后新请求会排队，超过等待时间（默认 600 秒）无人处理即超时。
 建议让 Muse 把流程存为 skill，之后说“开始值守 Muse Bridge”即可恢复。
 
 ## 3. 客户端配置
@@ -57,7 +57,7 @@ Muse 只在值守期间处理请求：对话停止后新请求会排队，240 �
 | Base URL | https://muse-bridge.YOUR-SUBDOMAIN.workers.dev/v1 |
 | API Key | API_KEY 的值 |
 | Model | muse（也接受 ms/muse） |
-| Timeout | 至少 250 秒 |
+| Timeout | 比 bridge 等待时间长（默认等待 600 秒，客户端至少 610 秒） |
 
 ```sh
 export BASE=https://muse-bridge.YOUR-SUBDOMAIN.workers.dev
@@ -79,7 +79,10 @@ Streaming 将 stream 改为 true，curl 添加 -N。服务立即发 SSE 注释�
 - GET /admin 管理页面；/admin/api/*（ADMIN_KEY）
 - 保留 messages、tools、tool_choice、多轮历史和多模态内容，不静默截断。
 - 支持函数工具调用及 SSE、stream_options.include_usage；usage 为字符数估算。
-- 20 个并发待处理请求、每次最多领取 8 个，单轮等待最多 240 秒。
+- 20 个并发待处理请求、每次最多领取 8 个。
+- 单个请求最长等待 Muse 600 秒，可在 `/admin` 队列页调整（60–1800 秒，只影响之后的新请求）。
+  Muse 超过这个时间才提交会被丢弃（历史中显示“回答晚到”）。客户端超时必须比它长：
+  opencode 默认 300 秒，需把该 provider 的 `options.timeout` 设为 610000 或 `false`。
 - 768 KiB JSON 请求/回包限制，超出返回 413；大图片请使用可信公开 HTTPS 地址。
 - 已领取的任务不会被再次派发；Muse 中途停止时该轮会超时，客户端需重试。
 - 过期任务由 Durable Object alarm 清理；正常完成立即删除存储。

@@ -1,7 +1,9 @@
 import {ADMIN_PAGE} from "./admin-page.js";
 import {handleMcp} from "./mcp.js";
 
-const WAIT = 240_000, LIMIT = 20, MAX_BODY = 768 * 1024;
+// How long a request waits for Muse's answer. Muse agents often need several minutes,
+// so the default is 10 minutes; the admin panel can set 60 s - 30 min.
+const WAIT = 600_000, MIN_WAIT = 60_000, MAX_WAIT = 1_800_000, LIMIT = 20, MAX_BODY = 768 * 1024;
 const MAX_CLAIM_WAIT = 25; // seconds; stays well under proxy idle timeouts
 const HISTORY_KEEP = 1000, USAGE_DAYS = 90, MAX_KEYS = 50;
 const CORS = {
@@ -30,7 +32,8 @@ const ROUTES = {
   "/admin/api/history": ["admin","GET"],
   "/admin/api/usage": ["admin","GET"],
   "/admin/api/keys": ["admin","GET","POST"],
-  "/admin/api/keys/update": ["admin","POST"]
+  "/admin/api/keys/update": ["admin","POST"],
+  "/admin/api/settings": ["admin","POST"]
 };
 const ENV_KEY_NAMES = {client:"API_KEY", worker:"MUSE_KEY", admin:"ADMIN_KEY"};
 const KEY_PREFIX = {client:"mbc_", worker:"mbw_", admin:"mba_"};
@@ -172,7 +175,7 @@ export class MuseQueue {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env || {};
-    this.waitMs = Number(this.env.WAIT_MS) > 0 ? Number(this.env.WAIT_MS) : WAIT;
+    this.defaultWaitMs = Number(this.env.WAIT_MS) > 0 ? Number(this.env.WAIT_MS) : WAIT;
     this.preview = !["0","false","off","no"].includes(String(this.env.ADMIN_PREVIEW ?? "").trim().toLowerCase());
     this.sql = ctx.storage.sql;
     this.waiters = new Map();
@@ -257,6 +260,8 @@ export class MuseQueue {
     }
     return this.chat(req,data,caller);
   }
+  // The admin setting (meta wait_ms) wins over the WAIT_MS variable and the built-in default.
+  waitMs() { return this.getMeta("wait_ms") ?? this.defaultWaitMs; }
   pendingCount() { return this.sql.exec("SELECT COUNT(*) AS n FROM jobs WHERE token IS NULL").one().n; }
   // Claim up to `limit` (1-8) pending jobs. With waitSeconds (max 25) this long-polls until a job
   // arrives, so a Muse agent can stay in a claim loop without a hook. Returns null if the caller left.
@@ -314,7 +319,7 @@ export class MuseQueue {
     if (invalid) { record("invalid"); return error(invalid,400); }
     if (this.sql.exec("SELECT COUNT(*) AS n FROM jobs").one().n >= LIMIT) { record("busy"); return error("Muse bridge busy",429,"rate_limit_error"); }
     if (req.signal?.aborted) { record("aborted"); return error("client disconnected",499); }
-    const deadline = created+this.waitMs;
+    const deadline = created+this.waitMs();
     this.sql.exec("INSERT INTO jobs(id,created,deadline,request,caller_id,caller_name) VALUES(?,?,?,?,?,?)",id,created,deadline,JSON.stringify(data),caller.id,caller.name);
     await this.schedule();
     for (const wake of [...this.claimers]) wake();
@@ -433,6 +438,13 @@ export class MuseQueue {
       this.sql.exec("INSERT INTO keys(id,role,name,hash,created) VALUES(?,?,?,?,?)",id,role,name,hex(await sha256("Bearer " + key)),created);
       return json({id,role,name,created,key},201);
     }
+    if (path === "/admin/api/settings") {
+      const sec = data?.wait_seconds;
+      if (!Number.isFinite(sec) || sec*1000 < MIN_WAIT || sec*1000 > MAX_WAIT) return error("wait_seconds must be between "+MIN_WAIT/1000+" and "+MAX_WAIT/1000,400);
+      // Applies to new requests; ones already queued keep their deadline.
+      this.setMeta("wait_ms",Math.round(sec)*1000);
+      return json({ok:true,wait_ms:this.waitMs()});
+    }
     if (path === "/admin/api/keys/update") {
       const {id, revoked} = data ?? {};
       if (typeof id !== "string" || typeof revoked !== "boolean") return error("id and revoked required",400);
@@ -470,7 +482,7 @@ export class MuseQueue {
       return {id:r.id,status:r.answered?"answered":r.claimed?"claimed":"pending",created:r.created,deadline:r.deadline,claimed_at:r.claimed_at,
         caller:r.caller_name,model:q.model,stream:!!q.stream,messages:q.messages.length,tools:q.tools?.length || 0,preview:this.preview ? preview(q) : null};
     });
-    return {now:now(),limit:LIMIT,wait_ms:this.waitMs,preview:this.preview,
+    return {now:now(),limit:LIMIT,wait_ms:this.waitMs(),wait_range:[MIN_WAIT,MAX_WAIT],preview:this.preview,
       worker_seen:this.getMeta("worker_seen"),last_claim:this.getMeta("last_claim"),last_complete:this.getMeta("last_complete"),
       ready:{client:this.hasKey("client"),worker:this.hasKey("worker")},jobs};
   }

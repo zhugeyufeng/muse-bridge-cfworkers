@@ -111,7 +111,10 @@ p{margin:6px 0}
       <div class="stat"><b id="st-claim">–</b><span>最后领取任务</span></div>
       <div class="stat"><b id="st-complete">–</b><span>最后提交回答</span></div>
     </div>
-    <div class="toolbar"><span class="muted" id="queue-note"></span><span class="spacer"></span><button id="queue-refresh">刷新</button></div>
+    <div class="toolbar">
+      <label class="auto">单个请求最长等待 <input id="wait-sec" type="number" min="60" max="1800" step="30" style="width:90px"> 秒</label>
+      <button id="wait-save">保存</button>
+      <span class="muted" id="queue-note"></span><span class="spacer"></span><button id="queue-refresh">刷新</button></div>
     <div class="table-wrap"><table>
       <thead><tr><th>状态</th><th>任务</th><th>调用方</th><th>创建</th><th>剩余</th><th>请求</th><th>预览</th><th></th></tr></thead>
       <tbody id="jobs"></tbody>
@@ -215,7 +218,7 @@ p{margin:6px 0}
         <li>
           <h3>确认</h3>
           <p class="muted">Muse 调用 bridge_status 成功后，本页顶部会显示“Muse 已连接”。用客户端发一个请求，Muse 回答后客户端就会收到结果。</p>
-          <p class="muted">Muse 只在这个对话持续值守时处理请求；对话停止后新请求会排队，240 秒内没人处理就超时。下次说“开始值守 Muse Bridge”即可恢复。</p>
+          <p class="muted">Muse 只在这个对话持续值守时处理请求；对话停止后新请求会排队，超过队列页设置的最长等待时间没人处理就超时。下次说“开始值守 Muse Bridge”即可恢复。</p>
         </li>
       </ol>
       <p class="muted">连接器参数：地址 <span class="mono"><span class="origin"></span>/mcp</span>；传输 Streamable HTTP；认证 <span class="mono">Authorization: Bearer &lt;Worker 密钥&gt;</span>；工具 wait_for_requests、submit_answer、bridge_status。</p>
@@ -226,7 +229,7 @@ p{margin:6px 0}
       <p class="muted">OpenAI 兼容客户端使用以下设置，API Key 用“密钥”页创建的客户端密钥：</p>
       <pre class="code" id="m-client">Base URL  <span class="origin"></span>/v1
 Model     muse
-Timeout   至少 250 秒</pre>
+Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provider 的 options.timeout 设为 <span class="client-timeout-ms">610000</span> 或 false）</pre>
     </div>
   </section>
 </main>
@@ -306,7 +309,8 @@ Timeout   至少 250 秒</pre>
       if (!d.ready.worker) miss.push("Worker 密钥（Muse 现在无法领取任务）");
       $("missing-keys").hidden = !miss.length;
       $("missing-keys").textContent = miss.length ? "还没有可用的" + miss.join("、") + "。请到“密钥”页创建。" : "";
-      $("queue-note").textContent = "单个请求最长等待 " + Math.round(d.wait_ms / 1000) + " 秒" + (d.preview ? "" : "；内容预览已关闭（ADMIN_PREVIEW=false）");
+      showWait(d);
+      $("queue-note").textContent = "Muse 超过这个时间才提交会被丢弃；客户端超时要设得更长。" + (d.preview ? "" : " 内容预览已关闭（ADMIN_PREVIEW=false）。");
       var tb = $("jobs"); tb.textContent = "";
       d.jobs.forEach(function (j) {
         var cancel = el("button", {cls: "danger", text: "取消"});
@@ -452,6 +456,13 @@ Timeout   至少 250 秒</pre>
     });
   }
 
+  function showWait(d) {
+    var sec = Math.round(d.wait_ms / 1000), input = $("wait-sec");
+    if (document.activeElement !== input) input.value = sec;
+    var t = document.querySelectorAll(".client-timeout"), tm = document.querySelectorAll(".client-timeout-ms");
+    for (var i = 0; i < t.length; i++) t[i].textContent = sec + 10;
+    for (var j = 0; j < tm.length; j++) tm[j].textContent = (sec + 10) * 1000;
+  }
   function musePill(d) {
     offset = d.now - Date.now();
     var online = d.worker_seen && serverNow() - d.worker_seen < 90000;
@@ -462,7 +473,7 @@ Timeout   至少 250 秒</pre>
   // ---- muse setup ----
   function loadMuse() {
     return api("/admin/api/overview").then(function (d) {
-      musePill(d);
+      musePill(d); showWait(d);
       var online = d.worker_seen && serverNow() - d.worker_seen < 90000, n = $("muse-check");
       if (!d.ready.worker) n.textContent = "还没有可用的 Worker 密钥：先完成第 1 步。";
       else if (online) n.textContent = "Muse 已连接（最后联系 " + ago(d.worker_seen) + "），接入完成。";
@@ -531,6 +542,13 @@ Timeout   至少 250 秒</pre>
       $("m-conn-key-value").textContent = d.key; $("m-conn-key-box").hidden = false;
       loadMuse().catch(fail);
     }).catch(function (e) { btn.disabled = false; fail(e); });
+  };
+  $("wait-save").onclick = function () {
+    var sec = Number($("wait-sec").value);
+    if (!(sec >= 60 && sec <= 1800)) { toast("请输入 60–1800 之间的秒数"); return; }
+    api("/admin/api/settings", {wait_seconds: sec}).then(function () {
+      toast("已保存：之后的新请求最长等待 " + sec + " 秒"); $("wait-sec").blur(); return loadQueue();
+    }).catch(fail);
   };
   $("queue-refresh").onclick = function () { loadQueue().catch(fail); };
   $("h-refresh").onclick = function () { loadHistory(false).catch(fail); };
