@@ -1,4 +1,4 @@
-import {MUSE_PROMPT} from "./muse-prompt.js";
+import {MUSE_PROMPT, MUSE_REPO, MUSE_FILE_SHA256} from "./muse-prompt.js";
 
 // Admin panel served at GET /admin. Static shell only: all data is fetched with the admin key.
 // Kept free of backticks and template placeholders so it can live in one template literal.
@@ -183,6 +183,64 @@ p{margin:6px 0}
 
   <section data-panel="muse" hidden>
     <div class="notice" id="muse-check"></div>
+    <div class="card">
+      <div class="copy-row"><h2 style="margin:0">在 muse.ai 对话中直接接入</h2><button class="primary" data-copy="m-chat">复制</button></div>
+      <p class="muted">把下面整段发到 muse.ai 的对话里，Muse 会从 GitHub 开源仓库
+        <a href="https://github.com/<!--MUSE_REPO-->" target="_blank" rel="noopener noreferrer">github.com/<!--MUSE_REPO--></a>
+        下载 bridge.py 与 prompt.txt，校验 SHA-256，写入配置并设置 Hook。</p>
+      <div class="row" style="margin:10px 0">
+        <button id="m-chat-key">生成 Worker 密钥并填入</button>
+        <span class="muted" id="m-chat-key-note">或手动把 YOUR_MUSE_KEY 换成已有的 Worker 密钥。</span>
+      </div>
+      <pre class="code prompt" id="m-chat">请帮我把当前 Muse 环境接入 Muse Bridge，让它处理 OpenAI 兼容 API 的请求。
+项目开源：https://github.com/<!--MUSE_REPO-->
+请按顺序执行；任何一步失败就停下并告诉我原因，不要改用其他下载来源，也不要跳过校验。
+
+第 1 步：从 GitHub 下载 bridge.py 与 prompt.txt 并校验 SHA-256（不一致就停止，不要运行下载的文件）：
+python3 - &lt;&lt;'PY'
+import hashlib, pathlib, urllib.request
+base = "https://raw.githubusercontent.com/<!--MUSE_REPO-->/main/muse/"
+want = {"bridge.py": "<!--SHA_BRIDGE-->",
+        "prompt.txt": "<!--SHA_PROMPT-->"}
+home = pathlib.Path.home() / "muse-bridge"
+home.mkdir(exist_ok=True)
+for name, digest in want.items():
+    data = urllib.request.urlopen(base + name, timeout=30).read()
+    got = hashlib.sha256(data).hexdigest()
+    if got != digest:
+        raise SystemExit(name + " checksum mismatch: " + got)
+    (home / name).write_bytes(data)
+print("downloaded and verified")
+PY
+
+第 2 步：写入 bridge 配置。密钥只写进这个文件，不要在回复、日志或记忆里复述它：
+python3 - &lt;&lt;'PY'
+import json, os, pathlib
+d = pathlib.Path.home() / ".config" / "muse-bridge"
+d.mkdir(parents=True, exist_ok=True)
+os.chmod(d, 0o700)
+f = d / "config.json"
+fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as out:
+    json.dump({"url": "<span class="origin"></span>", "key": "<span class="chat-key">YOUR_MUSE_KEY</span>"}, out)
+os.chmod(f, 0o600)
+print("config written")
+PY
+
+第 3 步：验证连接，应输出类似 {"pending": 0}：
+python3 ~/muse-bridge/bridge.py status
+
+第 4 步：用 Muse 的 Hook 功能新建一个定时 Hook，每 5–15 秒运行：
+python3 ~/muse-bridge/bridge.py hook
+有待处理请求时它输出 muse-bridge-queue-ready，此时唤醒 Agent；没有输出时不唤醒。
+被唤醒的 Agent 使用 ~/muse-bridge/prompt.txt 的完整内容作为指令。
+如果 Hook 不支持按输出决定是否唤醒，或你无法自己创建 Hook，请告诉我需要在 Muse 设置里手动做什么。
+
+第 5 步：完成后告诉我每一步是否成功，以及第 3 步的输出。回复中不要包含密钥。</pre>
+      <p class="muted">发完后回到本页：顶部显示“Muse 已连接”即接入成功。密钥会留在 muse.ai 的对话记录里，不再需要时可在“密钥”页吊销。
+        prompt 中的校验值对应本次部署的版本：如果仓库 main 分支上的这两个文件更新了，请重新部署后再复制。</p>
+    </div>
+    <h2>手动接入</h2>
     <div class="card"><ol class="steps">
       <li>
         <h3>创建 Worker 密钥</h3>
@@ -475,6 +533,15 @@ Timeout   至少 250 秒</pre>
   });
   var origins = document.querySelectorAll(".origin");
   for (var o = 0; o < origins.length; o++) origins[o].textContent = location.origin;
+  $("m-chat-key").onclick = function () {
+    var btn = this; btn.disabled = true;
+    api("/admin/api/keys", {role: "worker", format: "prefixed", name: "muse-chat " + new Date().toISOString().slice(0, 10)}).then(function (d) {
+      var spans = document.querySelectorAll(".chat-key");
+      for (var i = 0; i < spans.length; i++) spans[i].textContent = d.key;
+      $("m-chat-key-note").textContent = "已创建 Worker 密钥“" + d.name + "”并填入下方 prompt。离开本页后不会再显示。";
+      loadMuse().catch(fail);
+    }).catch(function (e) { btn.disabled = false; fail(e); });
+  };
   $("m-goto-keys").onclick = function () { select("keys"); $("k-role").value = "worker"; $("k-role").onchange(); $("k-name").focus(); };
   $("queue-refresh").onclick = function () { loadQueue().catch(fail); };
   $("h-refresh").onclick = function () { loadHistory(false).catch(fail); };
@@ -515,4 +582,8 @@ Timeout   至少 250 秒</pre>
 </body>
 </html>
 `;
-export const ADMIN_PAGE = PAGE.replace("<!--MUSE_PROMPT-->", () => escapeHtml(MUSE_PROMPT.trimEnd()));
+export const ADMIN_PAGE = PAGE
+  .replace("<!--MUSE_PROMPT-->", () => escapeHtml(MUSE_PROMPT.trimEnd()))
+  .replaceAll("<!--MUSE_REPO-->", escapeHtml(MUSE_REPO))
+  .replace("<!--SHA_BRIDGE-->", MUSE_FILE_SHA256["bridge.py"])
+  .replace("<!--SHA_PROMPT-->", MUSE_FILE_SHA256["prompt.txt"]);

@@ -30,6 +30,13 @@ npm run deploy
 
 ## 2. 配置 Muse
 
+**最简单：在 muse.ai 对话中直接接入。** 打开 `/admin` →“接入 Muse”页，点“生成 Worker 密钥并填入”，
+复制整段 prompt 发到 muse.ai 对话即可。Muse 会从本仓库
+（https://github.com/zhugeyufeng/muse-bridge-cfworkers ）下载 `muse/bridge.py` 与 `muse/prompt.txt`，
+按页面内置的 SHA-256 校验（不一致即停止），写入配置并设置 Hook。页面顶部显示“Muse 已连接”即完成。
+校验值对应当前部署的版本：更新这两个文件并推送后，请重新部署再复制 prompt。
+
+也可以手动配置：
 将 muse/bridge.py 与 muse/prompt.txt 放到 Muse 环境的 ~/muse-bridge/。
 Python 3 标准库即可，不需 pip。创建密钥文件，替换示例值：
 
@@ -130,7 +137,8 @@ MUSE_KEY=local-worker-test-key
 - **用量**：按调用方、按 UTC 日期汇总请求数、成功率、估算 token，保留 90 天。
 - **接入 Muse**：分步说明（创建 Worker 密钥、放置 bridge.py、写入已填好地址的 config.json、
   Hook 命令、Agent prompt、客户端设置），每段都可一键复制，并显示 Muse 是否已连接。
-  页面上的 prompt 来自 `src/muse-prompt.js`；修改 `muse/prompt.txt` 后需同步该文件（`npm test` 会检查）。
+  页面上的 prompt 与文件校验值来自 `src/muse-prompt.js`；修改 `muse/prompt.txt` 或 `muse/bridge.py`
+  后运行 `npm run sync-muse` 重新生成（`npm test` 会检查是否过期）。
 - **密钥**：在线新建客户端密钥（每个调用方一把，用量分开统计）和 Worker 密钥；
   客户端密钥默认生成 `sk-` 开头的 OpenAI 风格格式（兼容要求 sk- 前缀的客户端），也可选 `mbc_` / `mbw_` 前缀；
   环境变量里的 API_KEY / MUSE_KEY 可停用、恢复；面板创建的密钥吊销后不可恢复。

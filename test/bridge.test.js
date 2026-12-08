@@ -281,13 +281,16 @@ test("generated keys: sk- for clients by default, prefixed on request",async()=>
   assert.equal((await call("/v1/models",wsk)).status,401);
   assert.equal((await make({role:"client",name:"e",format:"bad"})).status,400);
 });
-test("admin page embeds muse/prompt.txt, kept in sync",async()=>{
+test("admin page embeds the Muse prompt and file checksums, kept in sync",async()=>{
   const {readFile}=await import("node:fs/promises");
-  const {MUSE_PROMPT}=await import("../src/muse-prompt.js");
-  const file=(await readFile(new URL("../muse/prompt.txt",import.meta.url),"utf8")).replace(/\r\n/g,"\n");
-  assert.equal(MUSE_PROMPT,file,"src/muse-prompt.js is out of date with muse/prompt.txt");
+  const {render}=await import("../scripts/sync-muse.mjs");
+  const current=await readFile(new URL("../src/muse-prompt.js",import.meta.url),"utf8");
+  assert.equal(current.replace(/\r\n/g,"\n"),await render(),"src/muse-prompt.js is stale: run npm run sync-muse");
+  const {MUSE_FILE_SHA256}=await import("../src/muse-prompt.js");
   const html=await (await setup().call("/admin")).text();
   assert.match(html,/claim --limit 8/);
-  assert.ok(!html.includes("<!--MUSE_PROMPT-->"));
+  assert.ok(!/<!--(MUSE|SHA)_/.test(html),"all placeholders replaced");
   assert.ok(html.includes('\\&quot;key\\&quot;'),"prompt is HTML-escaped");
+  assert.ok(html.includes("raw.githubusercontent.com/zhugeyufeng/muse-bridge-cfworkers/main/muse/"));
+  for (const digest of Object.values(MUSE_FILE_SHA256)) assert.ok(html.includes(digest));
 });
