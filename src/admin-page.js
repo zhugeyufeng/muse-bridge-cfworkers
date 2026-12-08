@@ -1,6 +1,9 @@
+import {MUSE_PROMPT} from "./muse-prompt.js";
+
 // Admin panel served at GET /admin. Static shell only: all data is fetched with the admin key.
 // Kept free of backticks and template placeholders so it can live in one template literal.
-export const ADMIN_PAGE = `<!DOCTYPE html>
+const escapeHtml = s => s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+const PAGE = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -55,6 +58,14 @@ td.wrap{white-space:normal;min-width:220px;max-width:420px;color:var(--muted)}
 .secret code{flex:1;font-family:var(--mono);font-size:13px;padding:10px;border-radius:6px;background:var(--bg);border:1px solid var(--line);word-break:break-all}
 .notice{border-left:3px solid var(--warn);background:var(--warn-bg);color:var(--text);padding:10px 12px;border-radius:6px;margin:12px 0}
 .err{color:var(--bad)}
+pre.code{margin:8px 0 0;padding:10px 12px;border-radius:6px;background:var(--bg);border:1px solid var(--line);font-family:var(--mono);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all}
+pre.prompt{max-height:360px;overflow:auto}
+ol.steps{margin:0;padding-left:0;list-style:none;counter-reset:step}
+ol.steps>li{counter-increment:step;position:relative;padding:14px 0 14px 40px;border-bottom:1px solid var(--line)}
+ol.steps>li:last-child{border-bottom:0}
+ol.steps>li::before{content:counter(step);position:absolute;left:0;top:14px;width:26px;height:26px;border-radius:50%;background:var(--accent);color:var(--accent-text);font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:center}
+ol.steps h3{font-size:14px;margin:2px 0 4px}
+.copy-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .bar{height:8px;border-radius:4px;background:var(--accent);min-width:2px}
 h2{font-size:15px;margin:22px 0 10px}
 p{margin:6px 0}
@@ -88,6 +99,7 @@ p{margin:6px 0}
     <button data-tab="history">请求历史</button>
     <button data-tab="usage">用量</button>
     <button data-tab="keys">密钥</button>
+    <button data-tab="muse">接入 Muse</button>
   </nav>
 
   <section data-panel="queue">
@@ -167,6 +179,51 @@ p{margin:6px 0}
         <p class="muted">旧的 ADMIN_KEY 已失效，本页已切换到新密钥。只显示这一次。</p>
       </div>
     </div>
+  </section>
+
+  <section data-panel="muse" hidden>
+    <div class="notice" id="muse-check"></div>
+    <div class="card"><ol class="steps">
+      <li>
+        <h3>创建 Worker 密钥</h3>
+        <p class="muted">在“密钥”页新建一把类型为 Worker（Muse）的密钥，保存好它，下一步要用。也可以使用 MUSE_KEY secret。</p>
+        <p><button id="m-goto-keys">去创建</button></p>
+      </li>
+      <li>
+        <h3>放置 bridge.py 与 prompt</h3>
+        <p class="muted">把项目中的 <span class="mono">muse/bridge.py</span> 放到 Muse 环境的 <span class="mono">~/muse-bridge/bridge.py</span>（只需 Python 3 标准库）。第 5 步的 prompt 同项目中的 <span class="mono">muse/prompt.txt</span>。</p>
+      </li>
+      <li>
+        <div class="copy-row"><h3>写入配置</h3><button data-copy="m-config">复制</button></div>
+        <p class="muted">在 Muse 环境运行，把 <span class="mono">YOUR_MUSE_KEY</span> 换成第 1 步的密钥。bridge 地址已按当前页面填好。</p>
+        <pre class="code" id="m-config">mkdir -p ~/.config/muse-bridge ~/muse-bridge
+chmod 700 ~/.config/muse-bridge
+umask 077
+cat &gt; ~/.config/muse-bridge/config.json &lt;&lt;'JSON'
+{"url":"<span class="origin"></span>","key":"YOUR_MUSE_KEY"}
+JSON
+chmod 600 ~/.config/muse-bridge/config.json
+python3 ~/muse-bridge/bridge.py status</pre>
+        <p class="muted">最后一行应输出 <span class="mono">{"pending": 0}</span> 之类的结果，同时本页顶部会显示“Muse 在线”。</p>
+      </li>
+      <li>
+        <div class="copy-row"><h3>配置 Hook</h3><button data-copy="m-hook">复制</button></div>
+        <p class="muted">在 Muse 的 Hook 中每 5–15 秒执行一次下面的命令：有待处理任务时输出 <span class="mono">muse-bridge-queue-ready</span>（应唤醒 Agent），否则无输出（不唤醒）。若 Hook 不支持按 stdout 触发，请在现有唤醒脚本中判断它的输出。</p>
+        <pre class="code" id="m-hook">python3 ~/muse-bridge/bridge.py hook</pre>
+      </li>
+      <li>
+        <div class="copy-row"><h3>设置 Agent prompt</h3><button data-copy="m-prompt">复制</button></div>
+        <p class="muted">把下面的内容设为被 Hook 唤醒的 Agent 的 prompt（替换旧的 Worker prompt）。</p>
+        <pre class="code prompt" id="m-prompt"><!--MUSE_PROMPT--></pre>
+      </li>
+      <li>
+        <h3>配置客户端</h3>
+        <p class="muted">OpenAI 兼容客户端使用以下设置，API Key 用“密钥”页创建的客户端密钥：</p>
+        <pre class="code" id="m-client">Base URL  <span class="origin"></span>/v1
+Model     muse
+Timeout   至少 250 秒</pre>
+      </li>
+    </ol></div>
   </section>
 </main>
 <div id="toast"></div>
@@ -378,6 +435,19 @@ p{margin:6px 0}
     });
   }
 
+  // ---- muse setup ----
+  function loadMuse() {
+    return api("/admin/api/overview").then(function (d) {
+      var online = d.worker_seen && serverNow() - d.worker_seen < 90000, n = $("muse-check");
+      offset = d.now - Date.now();
+      if (!d.ready.worker) n.textContent = "还没有可用的 Worker 密钥：先完成第 1 步。";
+      else if (online) n.textContent = "Muse 已连接（最后联系 " + ago(d.worker_seen) + "），接入完成。";
+      else n.textContent = "已有 Worker 密钥，但还没收到 Muse 的请求" + (d.worker_seen ? "（最后联系 " + ago(d.worker_seen) + "）" : "") + "：按下面步骤完成配置。";
+      n.style.borderLeftColor = online ? "var(--ok)" : "";
+      n.style.background = online ? "var(--ok-bg)" : "";
+    });
+  }
+
   // ---- wiring ----
   function select(name) {
     tab = name;
@@ -385,7 +455,7 @@ p{margin:6px 0}
     for (var i = 0; i < btns.length; i++) btns[i].className = btns[i].getAttribute("data-tab") === name ? "active" : "";
     var panels = document.querySelectorAll("[data-panel]");
     for (var j = 0; j < panels.length; j++) panels[j].hidden = panels[j].getAttribute("data-panel") !== name;
-    ({queue: loadQueue, history: function () { return fillCallers().then(function () { return loadHistory(false); }); }, usage: loadUsage, keys: loadKeys})[name]().catch(fail);
+    ({muse: loadMuse, queue: loadQueue, history: function () { return fillCallers().then(function () { return loadHistory(false); }); }, usage: loadUsage, keys: loadKeys})[name]().catch(fail);
   }
   function enter() {
     show("app"); select(tab);
@@ -403,6 +473,9 @@ p{margin:6px 0}
     if (!id) return;
     navigator.clipboard.writeText($(id).textContent).then(function () { toast("已复制"); }, function () { toast("复制失败，请手动选择复制"); });
   });
+  var origins = document.querySelectorAll(".origin");
+  for (var o = 0; o < origins.length; o++) origins[o].textContent = location.origin;
+  $("m-goto-keys").onclick = function () { select("keys"); $("k-role").value = "worker"; $("k-role").onchange(); $("k-name").focus(); };
   $("queue-refresh").onclick = function () { loadQueue().catch(fail); };
   $("h-refresh").onclick = function () { loadHistory(false).catch(fail); };
   $("h-more").onclick = function () { loadHistory(true).catch(fail); };
@@ -442,3 +515,4 @@ p{margin:6px 0}
 </body>
 </html>
 `;
+export const ADMIN_PAGE = PAGE.replace("<!--MUSE_PROMPT-->", () => escapeHtml(MUSE_PROMPT.trimEnd()));

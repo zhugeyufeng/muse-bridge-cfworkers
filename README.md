@@ -128,6 +128,9 @@ MUSE_KEY=local-worker-test-key
   客户端断开 / 队列满 / 无效请求 / 错误）、耗时、估算 token 与预览；可按状态、调用方筛选。
   不保存完整请求或回答。
 - **用量**：按调用方、按 UTC 日期汇总请求数、成功率、估算 token，保留 90 天。
+- **接入 Muse**：分步说明（创建 Worker 密钥、放置 bridge.py、写入已填好地址的 config.json、
+  Hook 命令、Agent prompt、客户端设置），每段都可一键复制，并显示 Muse 是否已连接。
+  页面上的 prompt 来自 `src/muse-prompt.js`；修改 `muse/prompt.txt` 后需同步该文件（`npm test` 会检查）。
 - **密钥**：在线新建客户端密钥（每个调用方一把，用量分开统计）和 Worker 密钥；
   客户端密钥默认生成 `sk-` 开头的 OpenAI 风格格式（兼容要求 sk- 前缀的客户端），也可选 `mbc_` / `mbw_` 前缀；
   环境变量里的 API_KEY / MUSE_KEY 可停用、恢复；面板创建的密钥吊销后不可恢复。

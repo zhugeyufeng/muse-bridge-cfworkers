@@ -281,3 +281,13 @@ test("generated keys: sk- for clients by default, prefixed on request",async()=>
   assert.equal((await call("/v1/models",wsk)).status,401);
   assert.equal((await make({role:"client",name:"e",format:"bad"})).status,400);
 });
+test("admin page embeds muse/prompt.txt, kept in sync",async()=>{
+  const {readFile}=await import("node:fs/promises");
+  const {MUSE_PROMPT}=await import("../src/muse-prompt.js");
+  const file=(await readFile(new URL("../muse/prompt.txt",import.meta.url),"utf8")).replace(/\r\n/g,"\n");
+  assert.equal(MUSE_PROMPT,file,"src/muse-prompt.js is out of date with muse/prompt.txt");
+  const html=await (await setup().call("/admin")).text();
+  assert.match(html,/claim --limit 8/);
+  assert.ok(!html.includes("<!--MUSE_PROMPT-->"));
+  assert.ok(html.includes('\\&quot;key\\&quot;'),"prompt is HTML-escaped");
+});
