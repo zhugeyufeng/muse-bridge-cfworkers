@@ -24,6 +24,9 @@ API_KEY 给 OpenAI 客户端，MUSE_KEY 只给 Muse。
 `npx wrangler deploy`，再在 Workers Settings 的 Variables and Secrets 添加两个 Secret。
 不要直接把 index.js 贴到普通无 Durable Object 绑定的 Worker：必须使用配置部署。
 
+部署完成后**立即**打开 `https://muse-bridge.YOUR-SUBDOMAIN.workers.dev/admin`：
+首次访问会自动生成 ADMIN_KEY 并只显示一次，请保存到密码管理器（见第 6 节）。
+
 ## 2. 配置 Muse
 
 将 muse/bridge.py 与 muse/prompt.txt 放到 Muse 环境的 ~/muse-bridge/。
@@ -79,6 +82,7 @@ Streaming 将 stream 改为 true，curl 添加 -N。服务立即发 SSE 注释�
 - GET /health（公开，仅代表 bridge 可访问及密钥是否设置，不证明 Muse 在线）
 - GET /v1/models、POST /v1/chat/completions（API_KEY）
 - GET /worker/status、POST /worker/claim、POST /worker/complete（MUSE_KEY）
+- GET /admin 管理页面；/admin/api/*（ADMIN_KEY）
 - 保留 messages、tools、tool_choice、多轮历史和多模态内容，不静默截断。
 - 支持函数工具调用及 SSE、stream_options.include_usage；usage 为字符数估算。
 - 20 个并发待处理请求、每次最多 claim 8 个，单轮等待最多 240 秒。
@@ -107,6 +111,36 @@ npm run dev
 API_KEY=local-client-test-key
 MUSE_KEY=local-worker-test-key
 ```
+本地打开 http://localhost:8787/admin 即可生成本地 ADMIN_KEY。
 本地测试可使用另一个终端模拟 Muse claim 与 complete（不消耗 Muse 推理），
 例如设置 `MUSE_BRIDGE_URL=http://localhost:8787` 与 `MUSE_KEY` 后运行 bridge.py。
 真实 Muse Hook 唤醒及云端部署需要有你的账号权限才能验证。
+
+## 6. 管理面板
+
+打开 `/admin`（同一个 Worker，无需额外服务）。功能：
+
+- **队列**：每个任务的状态（等待中 / Muse 处理中 / 已回答）、调用方、剩余时间、请求概要与内容预览；
+  可手动取消任务（调用方收到 503）。顶部显示 Muse 最后联系、最后领取、最后提交的时间，
+  90 秒内有联系即视为在线（记录间隔约 30 秒，避免每次轮询都写存储）。
+- **请求历史**：保留最近 1000 条，记录时间、调用方、模型、状态（成功 / 超时 / 已取消 /
+  客户端断开 / 队列满 / 无效请求 / 错误）、耗时、估算 token 与预览；可按状态、调用方筛选。
+  不保存完整请求或回答。
+- **用量**：按调用方、按 UTC 日期汇总请求数、成功率、估算 token，保留 90 天。
+- **密钥**：在线新建客户端密钥（每个调用方一把，用量分开统计）和 Worker 密钥；
+  环境变量里的 API_KEY / MUSE_KEY 可停用、恢复；面板创建的密钥吊销后不可恢复。
+  轮换流程：新建 → 客户端或 Muse 换上新密钥 → 确认“最后使用”更新 → 停用或吊销旧密钥。
+
+**ADMIN_KEY**
+
+- 无需手动设置：部署后**第一次**访问 `/admin` 时自动生成并只显示一次，之后需要输入它登录。
+- ⚠️ **谁先访问 `/admin`，谁就拿到管理权**（可创建密钥白用 Muse、吊销你的密钥、查看请求预览），
+  workers.dev 地址可能被猜到。请在部署后立即访问并确认看到的是“管理密钥已生成”页面；
+  如果看到的是登录页，说明密钥已被别人领取，请按下一条处理。
+- 丢失或被抢先领取：运行 `npx wrangler secret put ADMIN_KEY` 设置一把自己的密钥，它会覆盖生成的密钥；
+  然后在“密钥”页检查并吊销陌生的密钥。删除这个 secret 后会恢复使用生成的密钥。
+- 可在“密钥”页在线轮换生成的 ADMIN_KEY，旧密钥立即失效。
+- 登录后密钥只保存在当前标签页的 sessionStorage，关闭标签页即失效。
+
+**隐私**：队列与历史默认显示最后一条用户消息的前 120 个字符。不需要时设置
+`npx wrangler secret put ADMIN_PREVIEW` 为 `false`（或在 wrangler.toml `[vars]` 中设置），之后的历史不再记录预览。

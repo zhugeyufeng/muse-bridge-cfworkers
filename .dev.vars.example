@@ -1,2 +1,5 @@
 API_KEY=replace-with-client-key
 MUSE_KEY=replace-with-different-worker-key
+# Optional: leave unset to generate one on the first /admin visit
+# ADMIN_KEY=replace-with-third-different-key
+# ADMIN_PREVIEW=false

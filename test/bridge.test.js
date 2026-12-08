@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import worker,{MuseQueue} from "../src/index.js";
 
-function setup(queueEnv={}) {
+function setup(extra={}) {
   const db = new DatabaseSync(":memory:");
   const sql = {exec(query,...args) {
     const stmt=db.prepare(query);
@@ -12,8 +12,9 @@ function setup(queueEnv={}) {
     rows.toArray=()=>rows;
     return rows;
   }};
-  const queue=new MuseQueue({storage:{sql,setAlarm:async()=>{}},waitUntil:()=>{}},queueEnv);
-  const env={API_KEY:"client",MUSE_KEY:"worker",QUEUE:{idFromName:x=>x,get:()=>queue}};
+  const secrets={API_KEY:"client",MUSE_KEY:"worker",...extra};
+  const queue=new MuseQueue({storage:{sql,setAlarm:async()=>{}},waitUntil:()=>{}},secrets);
+  const env={...secrets,QUEUE:{idFromName:x=>x,get:()=>queue}};
   const call=(path,key,data,signal)=>worker.fetch(new Request("https://test"+path,{
     method:data===undefined?"GET":"POST",headers:{Authorization:"Bearer "+key},signal,
     ...(data===undefined?{}:{body:JSON.stringify(data)})
@@ -22,7 +23,9 @@ function setup(queueEnv={}) {
   const claim=async(limit=1)=>(await (await call("/worker/claim","worker",{limit})).json()).jobs;
   const next=async(limit=1)=>{for(let i=0;i<100;i++){const jobs=await claim(limit); if(jobs.length)return jobs;await new Promise(r=>setTimeout(r,5));}throw Error("no jobs")};
   const complete=(job,answer)=>call("/worker/complete","worker",{id:job.id,token:job.token,answer});
-  return {call,chat,next,claim,complete,db};
+  const admin=async(path,key,data)=>{const res=await call("/admin/api/"+path,key,data); return {status:res.status,body:await res.json()};};
+  const count=()=>db.prepare("SELECT COUNT(*) n FROM jobs").get().n;
+  return {call,chat,next,claim,complete,db,admin,count};
 }
 test("auth separation and aliases",async()=>{
   const {call}=setup();
@@ -121,4 +124,117 @@ test("tool_choice none and parallel_tool_calls=false are enforced",async()=>{
   assert.equal((await complete(job,{tool_calls:[call,{...call,id:"call_2"}]})).status,400);
   assert.equal((await complete(job,{tool_calls:[call]})).status,200);
   assert.equal((await (await b).json()).choices[0].finish_reason,"tool_calls");
+});
+test("admin page is served with a strict CSP",async()=>{
+  const {call}=setup();
+  const res=await call("/admin");
+  assert.equal(res.status,200);
+  assert.match(res.headers.get("content-type"),/text\/html/);
+  assert.match(res.headers.get("content-security-policy"),/frame-ancestors 'none'/);
+  assert.match(await res.text(),/Muse Bridge 管理/);
+});
+test("first visit generates ADMIN_KEY once",async()=>{
+  const {admin}=setup();
+  assert.deepEqual((await admin("setup")).body,{initialized:false,source:"generated"});
+  assert.equal((await admin("overview","anything")).status,401);
+  const first=await admin("setup",undefined,{});
+  assert.equal(first.status,201);
+  assert.match(first.body.key,/^mba_[0-9a-f]{64}$/);
+  assert.equal((await admin("setup",undefined,{})).status,409);
+  assert.equal((await admin("setup")).body.initialized,true);
+  assert.equal((await admin("overview",first.body.key)).status,200);
+  assert.equal((await admin("overview","client")).status,401);
+  assert.equal((await admin("overview","worker")).status,401);
+});
+test("ADMIN_KEY secret overrides the generated key",async()=>{
+  const {admin}=setup({ADMIN_KEY:"admin"});
+  assert.equal((await admin("setup")).body.initialized,true);
+  assert.equal((await admin("setup",undefined,{})).status,409);
+  assert.equal((await admin("overview","admin")).status,200);
+  assert.equal((await admin("admin-key/rotate","admin",{})).status,400);
+  assert.equal((await setup({ADMIN_KEY:"client"}).admin("overview","client")).status,503);
+});
+async function adminKey(admin){return (await admin("setup",undefined,{})).body.key;}
+test("queue view shows claim state and admin cancel ends the request",async()=>{
+  const {chat,next,admin,count}=setup();
+  const ak=await adminKey(admin);
+  const pending=chat();
+  const [job]=await next();
+  const view=(await admin("overview",ak)).body;
+  assert.equal(view.jobs.length,1);
+  assert.equal(view.jobs[0].status,"claimed");
+  assert.equal(view.jobs[0].caller,"API_KEY");
+  assert.equal(view.jobs[0].preview,"Hi");
+  assert.ok(view.jobs[0].deadline>view.now);
+  assert.ok(view.last_claim && view.worker_seen);
+  assert.equal((await admin("cancel",ak,{id:job.id})).status,200);
+  const res=await pending;
+  assert.equal(res.status,503);
+  assert.match((await res.json()).error.message,/canceled/);
+  assert.equal(count(),0);
+  assert.equal((await admin("cancel",ak,{id:job.id})).status,404);
+  assert.equal((await admin("history",ak)).body.history[0].status,"canceled");
+});
+test("history and usage are tracked per caller",async()=>{
+  const {call,chat,next,complete,admin}=setup();
+  const ak=await adminKey(admin);
+  const created=await admin("keys",ak,{role:"client",name:"laptop"});
+  assert.equal(created.status,201);
+  const ck=created.body.key;
+  const a=call("/v1/chat/completions",ck,{model:"muse",messages:[{role:"user",content:"from laptop"}]});
+  let [job]=await next();
+  await complete(job,{content:"hello there"});
+  assert.equal((await a).status,200);
+  assert.equal((await chat({model:"gpt"})).status,400);
+  const history=(await admin("history",ak)).body.history;
+  assert.deepEqual(history.map(h=>[h.caller_name,h.status]),[["API_KEY","invalid"],["laptop","ok"]]);
+  assert.equal(history[1].preview,"from laptop");
+  assert.ok(history[1].completion_tokens>0);
+  const filtered=(await admin("history?caller="+created.body.id,ak)).body.history;
+  assert.equal(filtered.length,1);
+  const usage=(await admin("usage?days=7",ak)).body;
+  const by=Object.fromEntries(usage.callers.map(c=>[c.caller_name,c]));
+  assert.equal(by.laptop.requests,1); assert.equal(by.laptop.ok,1);
+  assert.equal(by.API_KEY.errors,1);
+  assert.equal(usage.daily.length,1);
+  assert.equal(usage.daily[0].requests,2);
+});
+test("online key rotation: create, revoke, disable env keys, rotate admin",async()=>{
+  const {call,admin}=setup();
+  const ak=await adminKey(admin);
+  const client=(await admin("keys",ak,{role:"client",name:"new"})).body;
+  const worker=(await admin("keys",ak,{role:"worker",name:"muse-2"})).body;
+  assert.equal((await call("/v1/models",client.key)).status,200);
+  assert.equal((await call("/worker/status",worker.key)).status,200);
+  assert.equal((await call("/worker/status",client.key)).status,401);
+  assert.equal((await call("/v1/models",worker.key)).status,401);
+  // retire the env API_KEY, then bring it back
+  assert.equal((await admin("keys/update",ak,{id:"env:client",revoked:true})).status,200);
+  assert.equal((await call("/v1/models","client")).status,401);
+  assert.equal((await admin("keys/update",ak,{id:"env:client",revoked:false})).status,200);
+  assert.equal((await call("/v1/models","client")).status,200);
+  // admin-created keys are revoked for good
+  assert.equal((await admin("keys/update",ak,{id:client.id,revoked:true})).status,200);
+  assert.equal((await call("/v1/models",client.key)).status,401);
+  assert.equal((await admin("keys/update",ak,{id:client.id,revoked:false})).status,400);
+  const keys=(await admin("keys",ak)).body;
+  assert.equal(keys.admin_key_source,"generated");
+  assert.ok(keys.keys.every(k=>k.role!=="admin"));
+  assert.ok(keys.keys.find(k=>k.id==="env:client").last_used);
+  assert.ok(!JSON.stringify(keys).includes(worker.key));
+  // admin key rotation
+  const rotated=(await admin("admin-key/rotate",ak,{})).body.key;
+  assert.equal((await admin("overview",ak)).status,401);
+  assert.equal((await admin("overview",rotated)).status,200);
+  assert.equal((await admin("keys/update",rotated,{id:keys.keys.find(k=>k.role==="admin")?.id??"x",revoked:true})).status,404);
+});
+test("ADMIN_PREVIEW=false keeps message text out of the panel",async()=>{
+  const {chat,next,complete,admin}=setup({ADMIN_PREVIEW:"false"});
+  const ak=await adminKey(admin);
+  const pending=chat();
+  const [job]=await next();
+  assert.equal((await admin("overview",ak)).body.jobs[0].preview,null);
+  await complete(job,{content:"x"});
+  await pending;
+  assert.equal((await admin("history",ak)).body.history[0].preview,null);
 });
