@@ -64,7 +64,8 @@ test("SSE tool calls and usage; reject unoffered tools",async()=>{
   assert.equal((await complete(job,{tool_calls:[{function:{name:"write",arguments:{}}}]})).status,400);
   assert.equal((await complete(job,{tool_calls:[{function:{name:"read",arguments:{path:"a"}}}]})).status,200);
   const body=await response.text();
-  assert.match(body,/: connected/);
+  assert.ok(!/^:/m.test(body),"no SSE comment lines");
+  assert.match(body,/"delta":{"role":"assistant","content":""}/);
   assert.match(body,/"finish_reason":"tool_calls"/);
   assert.match(body,/"usage":/);
   assert.match(body,/data: \[DONE\]/);

@@ -139,7 +139,7 @@ function completion(req, answer, id, created) {
 }
 function* chunks(req, answer, id, created) {
   const base = {id,object:"chat.completion.chunk",created,model:req.model};
-  const make = (delta,finish_reason=null) => ({...base,choices:[{index:0,delta,finish_reason}]});
+  const make = (delta,finish_reason=null) => ({...base,choices:[{index:0,delta,finish_reason,logprobs:null}]});
   yield make({role:"assistant",content:""});
   if (answer.tool_calls) yield make({tool_calls:answer.tool_calls.map((c,index)=>({index,...c}))});
   else {
@@ -349,25 +349,27 @@ export class MuseQueue {
           if (canceled) return;
           try { controller.enqueue(encoder.encode(s)); } catch { canceled = true; this.remove(id,"aborted"); }
         };
-        send(": connected\n\n");
+        // Everything is sent as standard data chunks, never SSE comments (": ping"): some clients' SSE
+        // parsers choke on comment-only events. An empty delta keeps the connection alive instead.
+        const emit = delta => send("data: "+JSON.stringify({id:cid,object:"chat.completion.chunk",created:Math.floor(created/1000),model:data.model,
+          choices:[{index:0,delta,finish_reason:null,logprobs:null}]})+"\n\n");
+        emit({role:"assistant",content:""});
         // Waiting progress goes out as reasoning_content: clients like opencode show it as thinking,
         // so it never becomes part of the answer or of the next request's history.
         const progress = this.streamProgress();
-        const note = text => send("data: "+JSON.stringify({id:cid,object:"chat.completion.chunk",created:Math.floor(created/1000),model:data.model,
-          choices:[{index:0,delta:{role:"assistant",reasoning_content:text},finish_reason:null}]})+"\n\n");
+        const note = text => emit({reasoning_content:text});
         const limit = Math.round((deadline-created)/1000);
         let claimed = false, lastNote = now();
         const tick = () => {
-          send(": ping\n\n");
-          if (!progress) return;
-          const row = this.sql.exec("SELECT token FROM jobs WHERE id=?",id).toArray()[0];
-          if (!row) return;
+          const row = progress ? this.sql.exec("SELECT token FROM jobs WHERE id=?",id).toArray()[0] : null;
+          if (!row) return emit({}); // keepalive only
           const t = now(), waited = Math.round((t-created)/1000);
           if (!claimed && row.token !== null) { claimed = true; lastNote = t; note("Muse 已领取请求，正在作答…\n"); }
           else if (t-lastNote >= PROGRESS_EVERY) {
             lastNote = t;
             note("仍在等待 Muse "+(claimed?"回答":"领取")+"（已等待 "+waited+" 秒，最长 "+limit+" 秒）…\n");
           }
+          else emit({});
         };
         if (progress) note("已加入队列，等待 Muse 领取…\n");
         const task = (async () => {
