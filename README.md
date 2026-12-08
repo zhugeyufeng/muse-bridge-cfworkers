@@ -1,0 +1,106 @@
+# Muse Bridge for Cloudflare Workers（独立版）
+
+基于上游 [muse-bridge](https://github.com/pooops15/muse-bridge)（MIT），无需 9Router、VPS、SSH、D1 或外部服务器。
+Workers 提供 OpenAI Chat Completions API，SQLite Durable Object 存储队列。
+**Muse 本身仍需运行，并允许 Hook 唤醒 Agent**。这不是 Muse 官方推理 API，也不在 Workers 内运行 Muse 模型。
+
+## 1. 部署
+
+在本目录执行（需要 Node.js 22.13+（建议 24）与 Cloudflare 账号）：
+
+```sh
+npm install
+npx wrangler login
+npm run deploy
+npx wrangler secret put API_KEY
+npx wrangler secret put MUSE_KEY
+```
+
+输入两个不同的强随机密钥，例如各运行一次 `openssl rand -hex 32` 生成。
+API_KEY 给 OpenAI 客户端，MUSE_KEY 只给 Muse。
+部署自动创建 SQLite Durable Object，不需要额外数据库 ID。
+可使用 Cloudflare 支持 SQLite Durable Objects 的免费计划，实际配额以官方控制台为准。
+也可将此目录作为 Git 仓库根目录导入 Workers Builds，构建部署命令设为
+`npx wrangler deploy`，再在 Workers Settings 的 Variables and Secrets 添加两个 Secret。
+不要直接把 index.js 贴到普通无 Durable Object 绑定的 Worker：必须使用配置部署。
+
+## 2. 配置 Muse
+
+将 muse/bridge.py 与 muse/prompt.txt 放到 Muse 环境的 ~/muse-bridge/。
+Python 3 标准库即可，不需 pip。创建密钥文件，替换示例值：
+
+```sh
+mkdir -p ~/.config/muse-bridge ~/muse-bridge
+chmod 700 ~/.config/muse-bridge
+umask 077
+cat > ~/.config/muse-bridge/config.json <<'JSON'
+{"url":"https://muse-bridge.YOUR-SUBDOMAIN.workers.dev","key":"YOUR_MUSE_KEY"}
+JSON
+chmod 600 ~/.config/muse-bridge/config.json
+python3 ~/muse-bridge/bridge.py status
+```
+
+将原 Muse Hook 的 SSH 队列检查命令换为：
+```sh
+python3 ~/muse-bridge/bridge.py hook
+```
+
+按 Muse 实际 Hook 配置方式设为每 5–15 秒执行一次；仅 stdout 非空时唤醒 Agent，
+空输出则不唤醒。用 muse/prompt.txt 的内容替换旧的 Worker prompt。
+若 Muse 的 Hook 不支持 stdout 触发，请在其现有唤醒脚本中判断上述命令输出。
+上游仓库未提供 Muse 平台的自动注册接口，因此这一步需在现有 Muse 环境配置。
+建议避免多个协调器同时唤醒；队列 claim 本身是原子的，不会重复派发。
+空轮询也会消耗 Workers/DO 请求额度，建议根据实际用量调整间隔。
+
+## 3. 客户端配置
+
+| 参数 | 值 |
+|---|---|
+| Provider | OpenAI-compatible |
+| Base URL | https://muse-bridge.YOUR-SUBDOMAIN.workers.dev/v1 |
+| API Key | API_KEY 的值 |
+| Model | muse（也接受 ms/muse） |
+| Timeout | 至少 250 秒 |
+
+```sh
+export BASE=https://muse-bridge.YOUR-SUBDOMAIN.workers.dev
+export API_KEY=YOUR_API_KEY
+curl "$BASE/health"
+curl "$BASE/v1/models" -H "Authorization: Bearer $API_KEY"
+curl "$BASE/v1/chat/completions" -H "Authorization: Bearer $API_KEY" \
+ -H 'Content-Type: application/json' -d '{"model":"muse","messages":[{"role":"user","content":"你好"}],"stream":false}'
+```
+
+Streaming 将 stream 改为 true，curl 添加 -N。服务立即发 SSE 注释，等待 Muse
+完整答案后切片输出（非真正的逐 token 推理），结束时发送 [DONE]。
+
+## 4. 协议与限制
+
+- GET /health（公开，仅代表 bridge 可访问及密钥是否设置，不证明 Muse 在线）
+- GET /v1/models、POST /v1/chat/completions（API_KEY）
+- GET /worker/status、POST /worker/claim、POST /worker/complete（MUSE_KEY）
+- 保留 messages、tools、tool_choice、多轮历史和多模态内容，不静默截断。
+- 支持函数工具调用及 SSE、stream_options.include_usage；usage 为字符数估算。
+- 20 个并发待处理请求、每次最多 claim 8 个，单轮等待最多 240 秒。
+- 768 KiB JSON 请求/回包限制，超出返回 413；大图片请使用可信公开 HTTPS 地址。
+- 已 claim 的任务不会被再次派发；Muse 崩溃时该轮会超时，客户端需重试。
+- 过期任务由 Durable Object alarm 清理；正常完成立即删除存储。
+- 工具执行在客户端，不在 Workers 或 Muse 环境；客户端仍应保留工具执行审批。
+- 不支持 Responses API、embeddings、音频端点、真实 token 计数或 n>1。
+- Workers 会临时持有完整请求，Muse 也会读取；请勿发送不必要的敏感数据。
+- 免费计划存在请求数与 Durable Object 存储限制，不能保证无限免费。
+
+## 5. 本地测试
+
+```sh
+npm test
+npm run dev
+```
+
+本地 Wrangler 密钥放在未提交的 .dev.vars 文件：
+```ini
+API_KEY=local-client-test-key
+MUSE_KEY=local-worker-test-key
+```
+本地测试可使用另一个终端模拟 Muse claim 与 complete（不消耗 Muse 推理）。
+真实 Muse Hook 唤醒及云端部署需要有你的账号权限才能验证。

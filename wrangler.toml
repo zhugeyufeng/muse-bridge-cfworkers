@@ -1,0 +1,12 @@
+name = "muse-bridge"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "QUEUE"
+class_name = "MuseQueue"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MuseQueue"]
