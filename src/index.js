@@ -1,10 +1,12 @@
 import {ADMIN_PAGE} from "./admin-page.js";
+import {handleMcp} from "./mcp.js";
 
 const WAIT = 240_000, LIMIT = 20, MAX_BODY = 768 * 1024;
+const MAX_CLAIM_WAIT = 25; // seconds; stays well under proxy idle timeouts
 const HISTORY_KEEP = 1000, USAGE_DAYS = 90, MAX_KEYS = 50;
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, Mcp-Protocol-Version, Mcp-Session-Id",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Cache-Control": "no-store"
 };
@@ -15,14 +17,12 @@ const PAGE_HEADERS = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff"
 };
-// path -> [role, ...allowed methods]. client = API callers, worker = Muse, admin = ADMIN_KEY,
+// path -> [role, ...allowed methods]. client = API callers, worker = Muse (MCP connector), admin = ADMIN_KEY,
 // setup = unauthenticated first-visit ADMIN_KEY generation.
 const ROUTES = {
   "/v1/models": ["client","GET"],
   "/v1/chat/completions": ["client","POST"],
-  "/worker/status": ["worker","GET"],
-  "/worker/claim": ["worker","POST"],
-  "/worker/complete": ["worker","POST"],
+  "/mcp": ["worker","POST"],
   "/admin/api/setup": ["setup","GET","POST"],
   "/admin/api/admin-key/rotate": ["admin","POST"],
   "/admin/api/overview": ["admin","GET"],
@@ -172,6 +172,7 @@ export class MuseQueue {
     this.preview = !["0","false","off","no"].includes(String(this.env.ADMIN_PREVIEW ?? "").trim().toLowerCase());
     this.sql = ctx.storage.sql;
     this.waiters = new Map();
+    this.claimers = new Set(); // long-polling wait_for_requests calls waiting for a new job
     this.ended = new Map();   // job id -> why it left the queue early (canceled / aborted)
     this.touched = new Map(); // throttles meta timestamp writes
     for (const q of [
@@ -229,40 +230,62 @@ export class MuseQueue {
     const caller = await this.auth(req,role);
     if (!caller) {
       if (!this.hasKey(role)) return error("no "+(role === "client" ? "client" : "worker")+" key configured; create one at /admin",503,"server_error");
+      if (path === "/mcp") return new Response(JSON.stringify({error:{message:"worker key required: Authorization: Bearer <worker key>",type:"authentication_error"}}),
+        {status:401,headers:{...CORS,"Content-Type":"application/json","WWW-Authenticate":'Bearer realm="muse-bridge"'}});
       return error("invalid API key",401,"authentication_error");
     }
     if (path === "/v1/models") return json({object:"list",data:models.map(id=>({id,object:"model",created:0,owned_by:"muse"}))});
     if (role === "worker") this.touch("worker_seen",30000);
-    if (path === "/worker/status") {
-      return json({pending:this.sql.exec("SELECT COUNT(*) AS n FROM jobs WHERE token IS NULL").one().n});
-    }
     let data;
-    try { data = await body(req); } catch(e) { return bodyError(e); }
-    if (path === "/worker/claim") {
-      const count = Number.isInteger(data?.limit) ? Math.max(1,Math.min(8,data.limit)) : 1;
-      const rows = [...this.sql.exec("SELECT id,created,deadline,request FROM jobs WHERE token IS NULL ORDER BY created LIMIT ?",count)];
-      const t = now();
-      const jobs = rows.map(row => {
-        const token = uuid();
-        this.sql.exec("UPDATE jobs SET token=?, claimed_at=? WHERE id=?",token,t,row.id);
-        return {id:row.id,received_at:row.created/1000,deadline:row.deadline/1000,token,request:JSON.parse(row.request)};
-      });
-      if (jobs.length) this.touch("last_claim");
-      return json({jobs});
+    try { data = await body(req); } catch(e) {
+      if (path === "/mcp" && e.message !== "body too large") return json({jsonrpc:"2.0",id:null,error:{code:-32700,message:"parse error"}},400);
+      return bodyError(e);
     }
-    if (path === "/worker/complete") {
-      if (typeof data?.id !== "string" || typeof data.token !== "string") return error("id and token required",400);
-      const row = this.sql.exec("SELECT request,token,answer FROM jobs WHERE id=?",data.id).toArray()[0];
-      if (!row || row.token !== data.token) return error("job expired or invalid claim",409);
-      if (row.answer !== null) return json({ok:true});
-      let answer;
-      try { answer = normalize(data.answer,JSON.parse(row.request)); } catch(e) { return error(e.message,400); }
-      this.sql.exec("UPDATE jobs SET answer=? WHERE id=?",JSON.stringify(answer),data.id);
-      this.touch("last_complete");
-      this.waiters.get(data.id)?.();
-      return json({ok:true});
+    if (path === "/mcp") {
+      const reply = await handleMcp(this,req,data);
+      return reply === null ? new Response(null,{status:202,headers:CORS}) : json(reply);
     }
     return this.chat(req,data,caller);
+  }
+  pendingCount() { return this.sql.exec("SELECT COUNT(*) AS n FROM jobs WHERE token IS NULL").one().n; }
+  // Claim up to `limit` (1-8) pending jobs. With waitSeconds (max 25) this long-polls until a job
+  // arrives, so a Muse agent can stay in a claim loop without a hook. Returns null if the caller left.
+  async claimJobs(limit, waitSeconds, signal) {
+    const count = Math.max(1,Math.min(8,Math.floor(limit) || 1));
+    const select = () => [...this.sql.exec("SELECT id,created,deadline,request FROM jobs WHERE token IS NULL ORDER BY created LIMIT ?",count)];
+    let rows = select();
+    const wait = Math.max(0,Math.min(MAX_CLAIM_WAIT,Number(waitSeconds) || 0)) * 1000;
+    if (!rows.length && wait) {
+      await new Promise(resolve => {
+        const done = () => { clearTimeout(timer); this.claimers.delete(done); resolve(); };
+        const timer = setTimeout(done,wait);
+        this.claimers.add(done);
+        signal?.addEventListener("abort",done,{once:true});
+      });
+      if (signal?.aborted) return null;
+      this.prune();
+      rows = select();
+    }
+    const t = now();
+    const jobs = rows.map(row => {
+      const token = uuid();
+      this.sql.exec("UPDATE jobs SET token=?, claimed_at=? WHERE id=?",token,t,row.id);
+      return {id:row.id,received_at:row.created/1000,deadline:row.deadline/1000,token,request:JSON.parse(row.request)};
+    });
+    if (jobs.length) this.touch("last_claim");
+    return jobs;
+  }
+  // Store Muse's answer for a claimed job. Returns [httpStatus, errorMessage].
+  completeJob(id, token, rawAnswer) {
+    const row = this.sql.exec("SELECT request,token,answer FROM jobs WHERE id=?",id).toArray()[0];
+    if (!row || row.token !== token) return [409,"job expired or invalid claim"];
+    if (row.answer !== null) return [200,null];
+    let answer;
+    try { answer = normalize(rawAnswer,JSON.parse(row.request)); } catch(e) { return [400,e.message]; }
+    this.sql.exec("UPDATE jobs SET answer=? WHERE id=?",JSON.stringify(answer),id);
+    this.touch("last_complete");
+    this.waiters.get(id)?.();
+    return [200,null];
   }
   async chat(req, data, caller) {
     const id = uuid(), created = now();
@@ -274,6 +297,7 @@ export class MuseQueue {
     const deadline = created+this.waitMs;
     this.sql.exec("INSERT INTO jobs(id,created,deadline,request,caller_id,caller_name) VALUES(?,?,?,?,?,?)",id,created,deadline,JSON.stringify(data),caller.id,caller.name);
     await this.schedule();
+    for (const wake of [...this.claimers]) wake();
     const cid = "chatcmpl-"+id;
     const done = (status, answer) => { record(status,answer); this.ended.delete(id); this.remove(id); };
     // Client disconnects (non-stream timeouts included) free the slot so Muse never answers an abandoned job.

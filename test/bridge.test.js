@@ -20,17 +20,27 @@ function setup(extra={}) {
     ...(data===undefined?{}:{body:JSON.stringify(data)})
   }),env);
   const chat=(extra={},signal)=>call("/v1/chat/completions","client",{model:"muse",messages:[{role:"user",content:"Hi"}],...extra},signal);
-  const claim=async(limit=1)=>(await (await call("/worker/claim","worker",{limit})).json()).jobs;
+  // Muse's side goes through the MCP connector.
+  const tool=async(name,args={},key="worker")=>{
+    const res=await call("/mcp",key,{jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:args}});
+    return res.ok?(await res.json()).result:{status:res.status};
+  };
+  const claim=async(limit=1,key="worker")=>(await tool("wait_for_requests",{limit,wait_seconds:0},key)).structuredContent.jobs;
   const next=async(limit=1)=>{for(let i=0;i<100;i++){const jobs=await claim(limit); if(jobs.length)return jobs;await new Promise(r=>setTimeout(r,5));}throw Error("no jobs")};
-  const complete=(job,answer)=>call("/worker/complete","worker",{id:job.id,token:job.token,answer});
+  // submit_answer reported as an HTTP-like status: 200 ok, 400 fixable answer, 409 expired/invalid claim
+  const complete=async(job,answer,key="worker")=>{
+    const out=await tool("submit_answer",{id:job.id,token:job.token,...answer},key);
+    return {status:!out.isError?200:out.structuredContent.retry?400:409};
+  };
+  call.env=env;
   const admin=async(path,key,data)=>{const res=await call("/admin/api/"+path,key,data); return {status:res.status,body:await res.json()};};
   const count=()=>db.prepare("SELECT COUNT(*) n FROM jobs").get().n;
-  return {call,chat,next,claim,complete,db,admin,count};
+  return {call,chat,next,claim,complete,tool,db,admin,count};
 }
 test("auth separation and aliases",async()=>{
   const {call}=setup();
   assert.equal((await call("/v1/models","worker")).status,401);
-  assert.equal((await call("/worker/status","client")).status,401);
+  assert.equal((await call("/mcp","client",{jsonrpc:"2.0",id:1,method:"ping"})).status,401);
   assert.deepEqual((await (await call("/v1/models","client")).json()).data.map(x=>x.id),["muse","ms/muse"]);
 });
 test("normal reply, distinct claims, and wrong token rejection",async()=>{
@@ -205,8 +215,8 @@ test("online key rotation: create, revoke, disable env keys, rotate admin",async
   const client=(await admin("keys",ak,{role:"client",name:"new"})).body;
   const worker=(await admin("keys",ak,{role:"worker",name:"muse-2"})).body;
   assert.equal((await call("/v1/models",client.key)).status,200);
-  assert.equal((await call("/worker/status",worker.key)).status,200);
-  assert.equal((await call("/worker/status",client.key)).status,401);
+  assert.equal((await call("/mcp",worker.key,{jsonrpc:"2.0",id:1,method:"ping"})).status,200);
+  assert.equal((await call("/mcp",client.key,{jsonrpc:"2.0",id:1,method:"ping"})).status,401);
   assert.equal((await call("/v1/models",worker.key)).status,401);
   // retire the env API_KEY, then bring it back
   assert.equal((await admin("keys/update",ak,{id:"env:client",revoked:true})).status,200);
@@ -239,13 +249,13 @@ test("ADMIN_PREVIEW=false keeps message text out of the panel",async()=>{
   assert.equal((await admin("history",ak)).body.history[0].preview,null);
 });
 test("works without any secrets: set up in /admin, then create keys",async()=>{
-  const {call,admin,next,complete}=setup({API_KEY:undefined,MUSE_KEY:undefined});
+  const {call,admin,claim,complete}=setup({API_KEY:undefined,MUSE_KEY:undefined});
   const health=await (await call("/health")).json();
   assert.equal(health.ok,true);
   const models=await call("/v1/models","anything");
   assert.equal(models.status,503);
   assert.match((await models.json()).error.message,/create one at \/admin/);
-  assert.equal((await call("/worker/status","anything")).status,503);
+  assert.equal((await call("/mcp","anything",{jsonrpc:"2.0",id:1,method:"ping"})).status,503);
   const ak=await adminKey(admin);
   let view=(await admin("overview",ak)).body;
   assert.deepEqual(view.ready,{client:false,worker:false});
@@ -258,8 +268,8 @@ test("works without any secrets: set up in /admin, then create keys",async()=>{
   assert.equal((await call("/v1/models","wrong")).status,401);
   const pending=call("/v1/chat/completions",ck,{model:"muse",messages:[{role:"user",content:"Hi"}]});
   let job;
-  for(let i=0;i<100&&!job;i++){[job]=(await (await call("/worker/claim",wk,{limit:1})).json()).jobs; if(!job) await new Promise(r=>setTimeout(r,5));}
-  assert.equal((await call("/worker/complete",wk,{id:job.id,token:job.token,answer:{content:"ok"}})).status,200);
+  for(let i=0;i<100&&!job;i++){[job]=await claim(1,wk); if(!job) await new Promise(r=>setTimeout(r,5));}
+  assert.equal((await complete(job,{content:"ok"},wk)).status,200);
   assert.equal((await pending).status,200);
 });
 test("secrets that are set must differ",async()=>{
@@ -277,20 +287,56 @@ test("generated keys: sk- for clients by default, prefixed on request",async()=>
   assert.match((await make({role:"worker",name:"c"})).body.key,/^mbw_[0-9a-f]{64}$/);
   const wsk=(await make({role:"worker",name:"d",format:"sk"})).body.key;
   assert.match(wsk,/^sk-/);
-  assert.equal((await call("/worker/status",wsk)).status,200);
+  assert.equal((await call("/mcp",wsk,{jsonrpc:"2.0",id:1,method:"ping"})).status,200);
   assert.equal((await call("/v1/models",wsk)).status,401);
   assert.equal((await make({role:"client",name:"e",format:"bad"})).status,400);
 });
-test("admin page embeds the Muse prompt and file checksums, kept in sync",async()=>{
-  const {readFile}=await import("node:fs/promises");
-  const {render}=await import("../scripts/sync-muse.mjs");
-  const current=await readFile(new URL("../src/muse-prompt.js",import.meta.url),"utf8");
-  assert.equal(current.replace(/\r\n/g,"\n"),await render(),"src/muse-prompt.js is stale: run npm run sync-muse");
-  const {MUSE_FILE_SHA256}=await import("../src/muse-prompt.js");
+test("admin page shows the connector setup with no Python path",async()=>{
   const html=await (await setup().call("/admin")).text();
-  assert.match(html,/claim --limit 8/);
-  assert.ok(!/<!--(MUSE|SHA)_/.test(html),"all placeholders replaced");
-  assert.ok(html.includes('\\&quot;key\\&quot;'),"prompt is HTML-escaped");
-  assert.ok(html.includes("raw.githubusercontent.com/zhugeyufeng/muse-bridge-cfworkers/main/muse/"));
-  for (const digest of Object.values(MUSE_FILE_SHA256)) assert.ok(html.includes(digest));
+  assert.match(html,/用连接器接入 Muse/);
+  assert.match(html,/wait_for_requests/);
+  assert.ok(!/python|bridge\.py|prompt\.txt/i.test(html));
+});
+test("MCP connector: auth, initialize, tools/list",async()=>{
+  const {call}=setup();
+  const rpc=(key,msg)=>worker.fetch(new Request("https://test/mcp",{method:"POST",headers:{...(key?{Authorization:"Bearer "+key}:{}),"Content-Type":"application/json",Accept:"application/json, text/event-stream"},body:typeof msg==="string"?msg:JSON.stringify(msg)}),call.env);
+  const none=await rpc(null,{jsonrpc:"2.0",id:1,method:"initialize",params:{}});
+  assert.equal(none.status,401);
+  assert.match(none.headers.get("www-authenticate"),/^Bearer/);
+  assert.equal((await rpc("client",{jsonrpc:"2.0",id:1,method:"tools/list"})).status,401);
+  const init=await (await rpc("worker",{jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"t",version:"1"}}})).json();
+  assert.equal(init.result.protocolVersion,"2025-06-18");
+  assert.equal(init.result.serverInfo.name,"muse-bridge");
+  assert.match(init.result.instructions,/wait_for_requests/);
+  assert.equal((await rpc("worker",{jsonrpc:"2.0",method:"notifications/initialized"})).status,202);
+  const list=await (await rpc("worker",{jsonrpc:"2.0",id:2,method:"tools/list"})).json();
+  assert.deepEqual(list.result.tools.map(t=>t.name),["wait_for_requests","submit_answer","bridge_status"]);
+  assert.equal((await (await rpc("worker",{jsonrpc:"2.0",id:3,method:"nope"})).json()).error.code,-32601);
+  assert.equal((await (await rpc("worker","{bad json")).json()).error.code,-32700);
+  assert.equal((await (await rpc("worker",{jsonrpc:"2.0",id:4,method:"tools/call",params:{name:"x"}})).json()).error.code,-32602);
+});
+test("MCP connector: Muse serves a request with wait_for_requests and submit_answer",async()=>{
+  const {call,chat,admin}=setup();
+  const tool=async(name,args={})=>(await (await worker.fetch(new Request("https://test/mcp",{method:"POST",headers:{Authorization:"Bearer worker","Content-Type":"application/json"},
+    body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:args}})}),call.env)).json()).result;
+  assert.equal((await tool("bridge_status")).structuredContent.pending,0);
+  // long poll: the wait starts before the request exists and returns as soon as it arrives
+  const started=Date.now();
+  const waiting=tool("wait_for_requests",{wait_seconds:5});
+  await new Promise(r=>setTimeout(r,50));
+  const pending=chat({tools:[{type:"function",function:{name:"read"}}]});
+  const {jobs}=(await waiting).structuredContent;
+  assert.ok(Date.now()-started<2000);
+  assert.equal(jobs.length,1);
+  assert.equal(jobs[0].request.messages[0].content,"Hi");
+  assert.ok(jobs[0].seconds_left>200);
+  const bad=await tool("submit_answer",{id:jobs[0].id,token:jobs[0].token,tool_calls:[{function:{name:"write",arguments:{}}}]});
+  assert.equal(bad.isError,true);
+  assert.equal(bad.structuredContent.retry,true);
+  assert.equal((await tool("submit_answer",{id:jobs[0].id,token:"wrong",content:"x"})).structuredContent.retry,false);
+  assert.equal((await tool("submit_answer",{id:jobs[0].id,token:jobs[0].token,content:"来自连接器"})).isError,false);
+  assert.equal((await (await pending).json()).choices[0].message.content,"来自连接器");
+  assert.deepEqual((await tool("wait_for_requests",{wait_seconds:0})).structuredContent.jobs,[]);
+  const ak=await adminKey(admin);
+  assert.ok((await admin("overview",ak)).body.worker_seen);
 });
