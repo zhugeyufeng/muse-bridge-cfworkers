@@ -68,8 +68,27 @@ curl "$BASE/v1/chat/completions" -H "Authorization: Bearer $API_KEY" \
  -H 'Content-Type: application/json' -d '{"model":"muse","messages":[{"role":"user","content":"你好"}],"stream":false}'
 ```
 
-Streaming 将 stream 改为 true，curl 添加 -N。服务立即发 SSE 注释，等待 Muse
-完整答案后切片输出（非真正的逐 token 推理），结束时发送 [DONE]。
+Streaming 将 stream 改为 true，curl 添加 -N。服务立即发送角色块，等待期间每 15 秒发一个空 delta
+保活（不发 SSE 注释），拿到 Muse 完整答案后切片输出（非真正的逐 token 推理），结束时发送 [DONE]。
+
+### 配合 Towery 使用
+
+把 opencode 等 agent 接成 [Towery](https://towery.ai/) 成员、模型选 Muse 时，Towery 只会给 agent 发
+“[towery] #频道: N unread … Run: towery read”这样的唤醒通知。Muse 碰不到你的电脑，
+如果直接回答，结果只会留在 agent 里，到不了频道。所以 bridge 会接管 Towery 这一侧
+（做法参照 [dots-bridge-cfworkers](https://github.com/zhugeyufeng/dots-bridge-cfworkers)）：
+
+1. 收到唤醒通知时，bridge 直接让 agent 用它的 shell 工具执行 `towery read --max-bytes 12000`，不经过 Muse。
+   Agent Guide 需要确认（`--guide-seen`）或内容分段（`--part N`）时，也由 bridge 让 agent 继续读。
+2. 读到的消息作为任务交给 Muse，只附带 agent 的 shell 工具；Agent Guide（`<towery-context>`）和
+   agent 的系统提示不转给 Muse。Muse 可以调用 shell 在本机执行命令。
+3. Muse 用纯文本提交结果后，bridge 让 agent 执行 `towery send -`（正文经 stdin 传入），把结果发回频道。
+   结果第一行写 `reply-to: <消息号>` 时，会作为对这条消息的回复。
+4. `towery send` 执行完，bridge 结束这一轮。
+
+识别条件：最新一条用户消息里有 `[towery] … Run: towery read` 这一行，并且 agent 带了 shell 类工具
+（如 `bash`、`shell`、`exec_command`）。请求历史里由 bridge 直接处理的步骤显示为“Towery 中转”。
+附件不中转（bridge 不存文件）。运行 agent 的机器上 `towery` 命令必须在 PATH 里。
 
 ## 4. 协议与限制
 

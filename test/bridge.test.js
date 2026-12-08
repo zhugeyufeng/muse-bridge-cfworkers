@@ -445,3 +445,47 @@ test("admin page and MCP report the same version as package.json, with a GitHub 
   const {MCP_SERVER}=await import("../src/mcp.js");
   assert.equal(MCP_SERVER.version,VERSION);
 });
+test("Towery members: the bridge runs towery read/send and Muse only gets the task",async()=>{
+  const {chat,next,complete,admin,count}=setup();
+  const ak=await adminKey(admin);
+  const bash={type:"function",function:{name:"bash",description:"Run a shell command",
+    parameters:{type:"object",properties:{command:{type:"string"},description:{type:"string"}},required:["command","description"]}}};
+  const read={type:"function",function:{name:"read",parameters:{type:"object",properties:{path:{type:"string"}}}}};
+  const notice="[towery] #总裁办: 3 unread (latest msg#737 from kenge, you were mentioned). Run: towery read";
+  const base=[{role:"system",content:"agent prompt <towery-context>guide</towery-context>"},{role:"user",content:notice}];
+  const args=r=>JSON.parse(r.choices[0].message.tool_calls[0].function.arguments);
+  // 1. the notification: the bridge asks the agent to read, Muse is not asked
+  let r=await (await chat({tools:[bash,read],messages:base})).json();
+  assert.equal(count(),0);
+  assert.equal(r.choices[0].finish_reason,"tool_calls");
+  assert.deepEqual(args(r),{command:"towery read --max-bytes 12000",description:"Towery relay (muse-bridge)"});
+  // streamed, the same step comes as tool-call chunks
+  const sse=await (await chat({stream:true,tools:[bash,read],messages:base})).text();
+  assert.match(sse,/"tool_calls"/); assert.match(sse,/towery read --max-bytes 12000/); assert.match(sse,/data: \[DONE\]/);
+  // 2. the read output: Muse gets the messages as its task, with only the shell tool
+  const readCall={role:"assistant",content:null,tool_calls:[{id:"c1",type:"function",function:{name:"bash",arguments:JSON.stringify({command:"towery read --max-bytes 12000"})}}]};
+  const withRead=[...base,readCall,{role:"tool",tool_call_id:"c1",content:"msg#737 kenge: 帮我总结一下今天的进展"}];
+  const pending=chat({tools:[bash,read],messages:withRead});
+  const [job]=await next();
+  assert.equal(job.request.messages.length,1);
+  assert.match(job.request.messages[0].content,/msg#737 kenge: 帮我总结一下今天的进展/);
+  assert.doesNotMatch(job.request.messages[0].content,/towery-context|agent prompt/);
+  assert.deepEqual(job.request.tools.map(t=>t.function.name),["bash"]);
+  // Muse answers in text; the agent is asked to post it with towery send
+  assert.equal((await complete(job,{content:"reply-to: 737\n今天完成了接入。"})).status,200);
+  r=await (await pending).json();
+  assert.equal(args(r).command,"towery send --reply-to 737 - <<'MUSE_BRIDGE_EOF'\n今天完成了接入。\nMUSE_BRIDGE_EOF");
+  // 3. the send output: the bridge ends the turn
+  const sendCall={role:"assistant",content:null,tool_calls:[{id:"c2",type:"function",function:{name:"bash",arguments:JSON.stringify(args(r))}}]};
+  r=await (await chat({tools:[bash,read],messages:[...withRead,sendCall,{role:"tool",tool_call_id:"c2",content:"sent msg#738"}]})).json();
+  assert.equal(r.choices[0].message.content,"Posted the result to Towery.");
+  assert.equal(count(),0);
+  const statuses=(await admin("history",ak)).body.history.map(h=>h.status);
+  assert.deepEqual(statuses,["relay","ok","relay","relay"]);
+  // a normal request with a shell tool is not touched
+  const plain=chat({tools:[bash]});
+  const [j2]=await next();
+  assert.equal(j2.request.messages[0].content,"Hi");
+  await complete(j2,{content:"hello"});
+  assert.equal((await (await plain).json()).choices[0].message.content,"hello");
+});

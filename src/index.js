@@ -1,5 +1,6 @@
 import {ADMIN_PAGE} from "./admin-page.js";
 import {handleMcp} from "./mcp.js";
+import {planTowery} from "./towery.js";
 
 // How long a request waits for Muse's answer. Muse agents often need several minutes,
 // so the default is 10 minutes; the admin panel can set 60 s - 30 min.
@@ -329,10 +330,19 @@ export class MuseQueue {
     const record = (status, answer = null) => this.record(id,created,caller,data,status,answer);
     const invalid = validate(data);
     if (invalid) { record("invalid"); return error(invalid,400); }
+    // Towery members: the bridge runs `towery read` / `towery send` through the agent's shell tool
+    // and only the task itself goes to Muse (see towery.js).
+    const towery = planTowery(data);
+    if (towery && towery.kind !== "task") {
+      const answer = towery.kind === "call" ? {content:null,tool_calls:[towery.call]} : {content:towery.text};
+      record("relay",answer);
+      return this.local(data,answer,"chatcmpl-"+id,Math.floor(created/1000));
+    }
+    const finish = answer => towery && answer && !answer.tool_calls ? {content:null,tool_calls:[towery.wrap(answer.content)]} : answer;
     if (this.sql.exec("SELECT COUNT(*) AS n FROM jobs").one().n >= LIMIT) { record("busy"); return error("Muse bridge busy",429,"rate_limit_error"); }
     if (req.signal?.aborted) { record("aborted"); return error("client disconnected",499); }
     const deadline = created+this.waitMs();
-    this.sql.exec("INSERT INTO jobs(id,created,deadline,request,caller_id,caller_name) VALUES(?,?,?,?,?,?)",id,created,deadline,JSON.stringify(data),caller.id,caller.name);
+    this.sql.exec("INSERT INTO jobs(id,created,deadline,request,caller_id,caller_name) VALUES(?,?,?,?,?,?)",id,created,deadline,JSON.stringify(towery ? towery.request : data),caller.id,caller.name);
     await this.schedule();
     for (const wake of [...this.claimers]) wake();
     const cid = "chatcmpl-"+id;
@@ -342,7 +352,7 @@ export class MuseQueue {
     if (!data.stream) {
       let status = "error", answer = null;
       try {
-        answer = await this.wait(id,deadline);
+        answer = finish(await this.wait(id,deadline));
         status = answer ? "ok" : this.ended.get(id) ?? "timeout";
         if (answer) return json(completion(data,answer,cid,Math.floor(created/1000)));
         const [message,code,type] = FAILURES[status] ?? FAILURES.timeout;
@@ -383,7 +393,7 @@ export class MuseQueue {
         const task = (async () => {
           let status = "error", answer = null;
           try {
-            answer = await this.wait(id,deadline,tick);
+            answer = finish(await this.wait(id,deadline,tick));
             if (canceled) { status = this.ended.get(id) ?? "aborted"; return; }
             if (!answer) {
               status = this.ended.get(id) ?? "timeout";
@@ -418,7 +428,7 @@ export class MuseQueue {
         hasMessages ? req.messages.length : 0,status,prompt_tokens,completion_tokens,this.preview && hasMessages ? preview(req) : null,
         this.claimedAt.get(id) ?? null,rejected?.count ?? 0,rejected?.last ?? null,this.preview ? answerPreview(answer) : null);
       this.sql.exec("DELETE FROM history WHERE created < (SELECT created FROM history ORDER BY created DESC LIMIT 1 OFFSET ?)",HISTORY_KEEP-1);
-      const ok = status === "ok" ? 1 : 0;
+      const ok = status === "ok" || status === "relay" ? 1 : 0;
       this.sql.exec("INSERT INTO usage(day,caller_id,caller_name,requests,ok,errors,prompt_tokens,completion_tokens) VALUES(?,?,?,1,?,?,?,?) ON CONFLICT(day,caller_id) DO UPDATE SET caller_name=excluded.caller_name, requests=requests+1, ok=ok+excluded.ok, errors=errors+excluded.errors, prompt_tokens=prompt_tokens+excluded.prompt_tokens, completion_tokens=completion_tokens+excluded.completion_tokens",
         day(t),caller.id,caller.name,ok,1-ok,prompt_tokens,completion_tokens);
       this.sql.exec("DELETE FROM usage WHERE day < ?",day(t-USAGE_DAYS*86400000));
@@ -535,6 +545,13 @@ export class MuseQueue {
     if (reason && !this.ended.has(id) && this.sql.exec("SELECT id FROM jobs WHERE id=?",id).toArray().length) this.ended.set(id,reason);
     this.sql.exec("DELETE FROM jobs WHERE id=?",id);
     this.waiters.get(id)?.();
+  }
+  // A reply the bridge makes itself (Towery relay steps), without queueing a job for Muse.
+  local(data, answer, cid, created) {
+    if (!data.stream) return json(completion(data,answer,cid,created));
+    let body = "";
+    for (const chunk of chunks(data,answer,cid,created)) body += "data: "+JSON.stringify(chunk)+"\n\n";
+    return new Response(body+"data: [DONE]\n\n",{headers:{...CORS,"Content-Type":"text/event-stream; charset=utf-8","X-Accel-Buffering":"no"}});
   }
   async wait(id,deadline,ping) {
     while (now() < deadline) {

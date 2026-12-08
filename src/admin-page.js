@@ -247,7 +247,7 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
   var AUTO = "muse-bridge-admin-auto";
   // Auto-refresh period per tab, in seconds. The header Muse status refreshes on every tab.
   var REFRESH = {queue: 5, muse: 5, history: 10, keys: 15, usage: 30};
-  var STATUS = {ok:["成功","ok"],timeout:["超时","warn"],canceled:["已取消","bad"],aborted:["客户端断开","bad"],busy:["队列满","warn"],invalid:["无效请求","bad"],error:["错误","bad"]};
+  var STATUS = {ok:["成功","ok"],relay:["Towery 中转","ok"],timeout:["超时","warn"],canceled:["已取消","bad"],aborted:["客户端断开","bad"],busy:["队列满","warn"],invalid:["无效请求","bad"],error:["错误","bad"]};
   var JOB = {pending:["等待中","warn"],claimed:["处理中","info"],answered:["已回答","ok"]};
   function $(id) { return document.getElementById(id); }
   function el(tag, props) {
@@ -362,6 +362,7 @@ Timeout   至少 <span class="client-timeout">610</span> 秒（opencode：provid
   // Where delivery broke down: claimed or not, rejected answers, an answer that came after the caller left.
   function museCell(h) {
     if (h.status === "invalid" || h.status === "busy") return el("span", {cls: "muted", text: "–"});
+    if (h.status === "relay") return el("span", {cls: "muted", title: "bridge 直接让客户端执行 towery read / send，不经过 Muse", text: "bridge 处理"});
     var parts = [];
     if (h.claimed_at) parts.push(el("span", {text: "领取 +" + secs(h.claimed_at - h.created)}));
     else parts.push(pill(["未领取", "warn"]));
