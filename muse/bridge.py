@@ -11,13 +11,13 @@ from pathlib import Path
 def config():
     path = Path(os.environ.get("MUSE_BRIDGE_CONFIG", "~/.config/muse-bridge/config.json")).expanduser()
     if path.exists():
-        cfg = json.loads(path.read_text())
+        cfg = json.loads(path.read_text(encoding="utf-8"))
     else:
         cfg = {}
     url = os.environ.get("MUSE_BRIDGE_URL", cfg.get("url", "")).rstrip("/")
     key = os.environ.get("MUSE_KEY", cfg.get("key", ""))
-    if not url.startswith("https://") and not url.startswith("http://127.0.0.1:"):
-        raise ValueError("configure an HTTPS bridge URL")
+    if not url.startswith(("https://", "http://127.0.0.1:", "http://localhost:")):
+        raise ValueError("configure an HTTPS bridge URL (http:// only for 127.0.0.1/localhost)")
     if not key:
         raise ValueError("configure the Muse worker key")
     return url, key
@@ -55,10 +55,15 @@ def main():
     elif args.command == "claim":
         result = api("/worker/claim", {"limit": args.limit})
     else:
-        job = json.loads(Path(args.job).read_text())
-        answer = json.load(sys.stdin) if args.answer == "-" else json.loads(Path(args.answer).read_text())
+        job = json.loads(Path(args.job).read_text(encoding="utf-8"))
+        if "jobs" in job and "id" not in job:
+            raise ValueError("job file holds the whole claim output; save each item of jobs separately")
+        if args.answer == "-":
+            answer = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        else:
+            answer = json.loads(Path(args.answer).read_text(encoding="utf-8"))
         result = api("/worker/complete", {"id":job["id"], "token":job["token"], "answer":answer})
-    print(json.dumps(result, ensure_ascii=False))
+    sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
 
 if __name__ == "__main__":
     try:

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import worker,{MuseQueue} from "../src/index.js";
 
-function setup() {
+function setup(queueEnv={}) {
   const db = new DatabaseSync(":memory:");
   const sql = {exec(query,...args) {
     const stmt=db.prepare(query);
@@ -12,13 +12,13 @@ function setup() {
     rows.toArray=()=>rows;
     return rows;
   }};
-  const queue=new MuseQueue({storage:{sql,setAlarm:async()=>{}},waitUntil:()=>{}});
+  const queue=new MuseQueue({storage:{sql,setAlarm:async()=>{}},waitUntil:()=>{}},queueEnv);
   const env={API_KEY:"client",MUSE_KEY:"worker",QUEUE:{idFromName:x=>x,get:()=>queue}};
-  const call=(path,key,data)=>worker.fetch(new Request("https://test"+path,{
-    method:data===undefined?"GET":"POST",headers:{Authorization:"Bearer "+key},
+  const call=(path,key,data,signal)=>worker.fetch(new Request("https://test"+path,{
+    method:data===undefined?"GET":"POST",headers:{Authorization:"Bearer "+key},signal,
     ...(data===undefined?{}:{body:JSON.stringify(data)})
   }),env);
-  const chat=(extra={})=>call("/v1/chat/completions","client",{model:"muse",messages:[{role:"user",content:"Hi"}],...extra});
+  const chat=(extra={},signal)=>call("/v1/chat/completions","client",{model:"muse",messages:[{role:"user",content:"Hi"}],...extra},signal);
   const claim=async(limit=1)=>(await (await call("/worker/claim","worker",{limit})).json()).jobs;
   const next=async(limit=1)=>{for(let i=0;i<100;i++){const jobs=await claim(limit); if(jobs.length)return jobs;await new Promise(r=>setTimeout(r,5));}throw Error("no jobs")};
   const complete=(job,answer)=>call("/worker/complete","worker",{id:job.id,token:job.token,answer});
@@ -86,4 +86,39 @@ test("invalid request and oversized request",async()=>{
   const {chat}=setup();
   assert.equal((await chat({model:"gpt"})).status,400);
   assert.equal((await chat({messages:[{role:"user",content:"x".repeat(800000)}]})).status,413);
+});
+test("timeout returns 504 and SSE timeout error",async()=>{
+  const {chat,db}=setup({WAIT_MS:30});
+  const res=await chat();
+  assert.equal(res.status,504);
+  const body=await (await chat({stream:true})).text();
+  assert.match(body,/"type":"timeout"/);
+  assert.match(body,/data: \[DONE\]/);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM jobs").get().n,0);
+});
+test("client abort frees a non-stream job before Muse claims it",async()=>{
+  const {chat,claim,db}=setup();
+  const ac=new AbortController();
+  const pending=chat({},ac.signal).catch(()=>null);
+  for(let i=0;i<100&&!db.prepare("SELECT COUNT(*) n FROM jobs").get().n;i++) await new Promise(r=>setTimeout(r,5));
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM jobs").get().n,1);
+  ac.abort();
+  await pending;
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM jobs").get().n,0);
+  assert.deepEqual(await claim(),[]);
+});
+test("tool_choice none and parallel_tool_calls=false are enforced",async()=>{
+  const {chat,next,complete}=setup();
+  const tools=[{type:"function",function:{name:"read"}}];
+  const call={function:{name:"read",arguments:{path:"a"}}};
+  const a=chat({tools,tool_choice:"none"});
+  let [job]=await next();
+  assert.equal((await complete(job,{tool_calls:[call]})).status,400);
+  assert.equal((await complete(job,{content:"ok"})).status,200);
+  assert.equal((await (await a).json()).choices[0].finish_reason,"stop");
+  const b=chat({tools,parallel_tool_calls:false});
+  [job]=await next();
+  assert.equal((await complete(job,{tool_calls:[call,{...call,id:"call_2"}]})).status,400);
+  assert.equal((await complete(job,{tool_calls:[call]})).status,200);
+  assert.equal((await (await b).json()).choices[0].finish_reason,"tool_calls");
 });

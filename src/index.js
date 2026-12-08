@@ -105,8 +105,9 @@ export default {
 };
 
 export class MuseQueue {
-  constructor(ctx) {
+  constructor(ctx, env) {
     this.ctx = ctx;
+    this.waitMs = Number(env?.WAIT_MS) > 0 ? Number(env.WAIT_MS) : WAIT;
     this.sql = ctx.storage.sql;
     this.waiters = new Map();
     this.sql.exec("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, created INTEGER NOT NULL, deadline INTEGER NOT NULL, request TEXT NOT NULL, token TEXT, answer TEXT)");
@@ -125,7 +126,6 @@ export class MuseQueue {
     }
     let data;
     try { data = await body(req); } catch(e) { return error(e.message === "body too large" ? "body too large" : "invalid JSON",e.message === "body too large"?413:400); }
-    this.prune();
     if (path === "/worker/claim") {
       const count = Number.isInteger(data?.limit) ? Math.max(1,Math.min(8,data.limit)) : 1;
       const rows = [...this.sql.exec("SELECT id,created,deadline,request FROM jobs WHERE token IS NULL ORDER BY created LIMIT ?",count)];
@@ -150,10 +150,13 @@ export class MuseQueue {
     if (path !== "/v1/chat/completions") return error("not found",404);
     const invalid = validate(data); if (invalid) return error(invalid,400);
     if (this.sql.exec("SELECT COUNT(*) AS n FROM jobs").one().n >= LIMIT) return error("Muse bridge busy",429,"rate_limit_error");
-    const id = uuid(), created = now(), deadline = created+WAIT;
+    if (req.signal?.aborted) return error("client disconnected",499);
+    const id = uuid(), created = now(), deadline = created+this.waitMs;
     this.sql.exec("INSERT INTO jobs(id,created,deadline,request) VALUES(?,?,?,?)",id,created,deadline,JSON.stringify(data));
     await this.schedule();
     const cid = "chatcmpl-"+id;
+    // Client disconnects (non-stream timeouts included) free the slot so Muse never answers an abandoned job.
+    req.signal?.addEventListener("abort",() => this.remove(id),{once:true});
     if (!data.stream) {
       try {
         const answer = await this.wait(id,deadline);
@@ -164,7 +167,10 @@ export class MuseQueue {
     let canceled = false;
     const stream = new ReadableStream({
       start: controller => {
-        const send = s => { if (!canceled) controller.enqueue(encoder.encode(s)); };
+        const send = s => {
+          if (canceled) return;
+          try { controller.enqueue(encoder.encode(s)); } catch { canceled = true; this.remove(id); }
+        };
         send(": connected\n\n");
         const task = (async () => {
           try {
@@ -174,7 +180,7 @@ export class MuseQueue {
             else for (const chunk of chunks(data,answer,cid,Math.floor(created/1000))) send("data: "+JSON.stringify(chunk)+"\n\n");
             send("data: [DONE]\n\n");
           } catch { if (!canceled) send("data: "+JSON.stringify({error:{message:"Bridge failed",type:"server_error"}})+"\n\ndata: [DONE]\n\n"); }
-          finally { this.remove(id); if (!canceled) controller.close(); }
+          finally { this.remove(id); if (!canceled) try { controller.close(); } catch {} }
         })();
         this.ctx.waitUntil(task);
       },

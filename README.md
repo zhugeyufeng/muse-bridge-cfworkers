@@ -88,6 +88,11 @@ Streaming 将 stream 改为 true，curl 添加 -N。服务立即发 SSE 注释�
 - 工具执行在客户端，不在 Workers 或 Muse 环境；客户端仍应保留工具执行审批。
 - 不支持 Responses API、embeddings、音频端点、真实 token 计数或 n>1。
 - Workers 会临时持有完整请求，Muse 也会读取；请勿发送不必要的敏感数据。
+- 客户端断开（含非流式请求超时）时任务立即从队列移除，不再派发给 Muse；
+  依赖 `Request.signal`，compatibility_date ≥ 2026-11-17 默认开启。
+- **提示注入风险**：持有 API_KEY 的调用方可在 messages 中写入指令，诱导 Muse Agent
+  读取并泄露 MUSE_KEY 或本机文件。prompt.txt 只是软约束：请让 Agent 运行在权限受限、
+  没有其他敏感数据的环境中，只把 API_KEY 发给可信调用方，并定期轮换两把密钥。
 - 免费计划存在请求数与 Durable Object 存储限制，不能保证无限免费。
 
 ## 5. 本地测试
@@ -102,5 +107,6 @@ npm run dev
 API_KEY=local-client-test-key
 MUSE_KEY=local-worker-test-key
 ```
-本地测试可使用另一个终端模拟 Muse claim 与 complete（不消耗 Muse 推理）。
+本地测试可使用另一个终端模拟 Muse claim 与 complete（不消耗 Muse 推理），
+例如设置 `MUSE_BRIDGE_URL=http://localhost:8787` 与 `MUSE_KEY` 后运行 bridge.py。
 真实 Muse Hook 唤醒及云端部署需要有你的账号权限才能验证。
