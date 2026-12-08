@@ -419,6 +419,7 @@ test("streamed requests report waiting progress as reasoning, and the panel can 
   const thinking=chunks.map(c=>c.choices[0]?.delta.reasoning_content).filter(Boolean);
   assert.match(thinking[0],/已加入队列/);
   assert.ok(thinking.some(t=>/已领取/.test(t)));
+  assert.match(thinking.at(-1),/已回答/);
   assert.equal(chunks.map(c=>c.choices[0]?.delta.content||"").join(""),"answer");
   assert.equal((await admin("settings",ak,{stream_progress:"no"})).status,400);
   assert.equal((await admin("settings",ak,{stream_progress:false})).body.stream_progress,false);

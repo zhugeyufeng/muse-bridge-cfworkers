@@ -381,6 +381,7 @@ export class MuseQueue {
               send("data: "+JSON.stringify({error:{message,type}})+"\n\n");
             } else {
               status = "ok";
+              if (progress) note("Muse 已回答（用时 "+Math.round((now()-created)/1000)+" 秒）。\n");
               for (const chunk of chunks(data,answer,cid,Math.floor(created/1000))) send("data: "+JSON.stringify(chunk)+"\n\n");
             }
             send("data: [DONE]\n\n");

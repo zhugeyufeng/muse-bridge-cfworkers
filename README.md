@@ -84,7 +84,8 @@ Streaming 将 stream 改为 true，curl 添加 -N。服务立即发 SSE 注释�
   Muse 超过这个时间才提交会被丢弃（历史中显示“回答晚到”）。客户端超时必须比它长：
   opencode 默认 300 秒，需把该 provider 的 `options.timeout` 设为 610000 或 `false`。
 - 流式请求等待期间会以思考内容（`reasoning_content`）发送进度：“已加入队列，等待 Muse 领取…”、
-  “Muse 已领取请求，正在作答…”，之后每 30 秒一句“仍在等待 Muse 回答（已等待 N 秒，最长 M 秒）…”。
+  “Muse 已领取请求，正在作答…”，之后每 30 秒一句“仍在等待 Muse 回答（已等待 N 秒，最长 M 秒）…”，
+  回答到达时再发一句“Muse 已回答（用时 N 秒）。”，然后输出正文。
   opencode 等客户端把它显示为思考过程，不会混进回答；可在 `/admin` 队列页关闭（设置 `stream_progress`）。
 - 768 KiB JSON 请求/回包限制，超出返回 413；大图片请使用可信公开 HTTPS 地址。
 - 已领取的任务不会被再次派发；Muse 中途停止时该轮会超时，客户端需重试。
